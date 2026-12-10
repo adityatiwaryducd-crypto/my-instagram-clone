@@ -26,6 +26,30 @@ export default function AppLayout() {
   const [latestCreatedPost, setLatestCreatedPost] = useState(null);
   const [hasUnreadNotif, setHasUnreadNotif] = useState(false);
 
+  // Heartbeat: Update current user's online presence & last_seen timestamp
+  useEffect(() => {
+    if (!user?.id) return;
+
+    const pingPresence = () => {
+      if (document.visibilityState === 'visible') {
+        supabase
+          .from('profiles')
+          .update({ last_seen: new Date().toISOString() })
+          .eq('id', user.id)
+          .then(() => {});
+      }
+    };
+
+    pingPresence();
+    const interval = setInterval(pingPresence, 20000);
+    document.addEventListener('visibilitychange', pingPresence);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', pingPresence);
+    };
+  }, [user?.id]);
+
   const checkUnreadNotifications = useCallback(async () => {
     if (!user?.id) return;
 

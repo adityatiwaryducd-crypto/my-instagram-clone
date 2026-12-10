@@ -23,12 +23,25 @@ import NotesBar from '../components/NotesBar';
 
 const MESSAGE_REACTIONS = ['👍', '❤️', '😂', '😮', '😢'];
 
+function formatLastSeen(lastSeenStr, fallbackUsername) {
+  if (!lastSeenStr) return `@${fallbackUsername}`;
+  const diffSec = Math.max(1, Math.floor((Date.now() - new Date(lastSeenStr).getTime()) / 1000));
+  if (diffSec < 60) return 'Active just now';
+  if (diffSec < 3600) return `Active ${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `Active ${Math.floor(diffSec / 3600)}h ago`;
+  const days = Math.floor(diffSec / 86400);
+  if (days <= 7) return `Active ${days}d ago`;
+  return `@${fallbackUsername}`;
+}
+
 export default function DirectMessagesPage() {
   const { user, profile } = useAuth();
   const [searchParams] = useSearchParams();
   const bottomRef = useRef(null);
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
+  const chatChannelRef = useRef(null);
+  const typingTimeoutRef = useRef(null);
 
   const [users, setUsers] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -39,32 +52,138 @@ export default function DirectMessagesPage() {
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
 
+  // Real-time Online, Typing & Last Seen states
+  const [onlineUserIds, setOnlineUserIds] = useState(new Set());
+  const [partnerTyping, setPartnerTyping] = useState(false);
+  const [partnerLastSeen, setPartnerLastSeen] = useState(null);
+
   const [replyingTo, setReplyingTo] = useState(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState(null);
   const [playingSharedReel, setPlayingSharedReel] = useState(null);
 
-  useEffect(() => {
-    async function loadUsers() {
-      if (!user?.id) return;
-      const { data } = await supabase
-        .from('profiles')
-        .select('id, username, full_name, avatar_url')
-        .neq('id', user.id)
-        .limit(50);
+  const loadUsers = useCallback(async () => {
+    if (!user?.id) return;
+    const { data } = await supabase
+      .from('profiles')
+      .select('id, username, full_name, avatar_url, last_seen')
+      .neq('id', user.id)
+      .limit(50);
 
-      const list = data || [];
-      setUsers(list);
+    const list = data || [];
+    setUsers(list);
 
-      const preselectUsername = searchParams.get('user');
-      if (preselectUsername) {
-        const found = list.find(
-          (u) => u.username.toLowerCase() === preselectUsername.toLowerCase()
-        );
-        if (found) setActivePartner(found);
+    const preselectUsername = searchParams.get('user');
+    if (preselectUsername) {
+      const found = list.find(
+        (u) => u.username.toLowerCase() === preselectUsername.toLowerCase()
+      );
+      if (found) {
+        setActivePartner(found);
+        setPartnerLastSeen(found.last_seen || null);
       }
     }
-    loadUsers();
   }, [user?.id, searchParams]);
+
+  useEffect(() => {
+    loadUsers();
+  }, [loadUsers]);
+
+  // Global Presence Channel: Track who is currently Online in the app
+  useEffect(() => {
+    if (!user?.id) return;
+    const presenceChannel = supabase.channel('ig-global-presence', {
+      config: { presence: { key: user.id } },
+    });
+
+    presenceChannel
+      .on('presence', { event: 'sync' }, () => {
+        const state = presenceChannel.presenceState();
+        setOnlineUserIds(new Set(Object.keys(state)));
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await presenceChannel.track({
+            user_id: user.id,
+            online_at: new Date().toISOString(),
+          });
+        }
+      });
+
+    return () => {
+      supabase.removeChannel(presenceChannel);
+    };
+  }, [user?.id]);
+
+  // Refresh active partner's last_seen when they go offline
+  useEffect(() => {
+    if (!activePartner?.id) return;
+    setPartnerLastSeen(activePartner.last_seen || null);
+
+    const fetchPartnerStatus = async () => {
+      const { data } = await supabase
+        .from('profiles')
+        .select('last_seen')
+        .eq('id', activePartner.id)
+        .single();
+      if (data?.last_seen) setPartnerLastSeen(data.last_seen);
+    };
+
+    fetchPartnerStatus();
+    const timer = setInterval(fetchPartnerStatus, 25000);
+    return () => clearInterval(timer);
+  }, [activePartner?.id]);
+
+  // 1-on-1 Typing Broadcast Channel between current user & activePartner
+  useEffect(() => {
+    setPartnerTyping(false);
+    if (!user?.id || !activePartner?.id) {
+      chatChannelRef.current = null;
+      return;
+    }
+
+    const roomId = [user.id, activePartner.id].sort().join('_');
+    const roomChannel = supabase.channel(`typing-room-${roomId}`);
+
+    roomChannel
+      .on('broadcast', { event: 'typing' }, ({ payload }) => {
+        if (payload?.user_id === activePartner.id) {
+          setPartnerTyping(Boolean(payload.is_typing));
+        }
+      })
+      .subscribe();
+
+    chatChannelRef.current = roomChannel;
+
+    return () => {
+      supabase.removeChannel(roomChannel);
+      chatChannelRef.current = null;
+    };
+  }, [user?.id, activePartner?.id]);
+
+  const broadcastTyping = (isTypingNow) => {
+    if (!chatChannelRef.current || !user?.id) return;
+    chatChannelRef.current.send({
+      type: 'broadcast',
+      event: 'typing',
+      payload: { user_id: user.id, is_typing: isTypingNow },
+    });
+  };
+
+  const handleDraftChange = (e) => {
+    const val = e.target.value;
+    setDraft(val);
+
+    if (val.trim().length > 0) {
+      broadcastTyping(true);
+      clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = setTimeout(() => {
+        broadcastTyping(false);
+      }, 2200);
+    } else {
+      clearTimeout(typingTimeoutRef.current);
+      broadcastTyping(false);
+    }
+  };
 
   const loadConversation = useCallback(async () => {
     if (!user?.id || !activePartner?.id) return;
@@ -103,7 +222,7 @@ export default function DirectMessagesPage() {
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  }, [messages, partnerTyping]);
 
   useEffect(() => {
     if (!user?.id) return;
@@ -120,6 +239,9 @@ export default function DirectMessagesPage() {
               (msg.sender_id === activePartner.id && msg.receiver_id === user.id));
 
           if (isCurrentChat) {
+            if (msg.sender_id === activePartner.id) {
+              setPartnerTyping(false);
+            }
             setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
             if (msg.sender_id === activePartner.id) {
               supabase
@@ -153,6 +275,9 @@ export default function DirectMessagesPage() {
     const clean = draft.trim();
     if (!clean || !activePartner || !user || sending) return;
 
+    clearTimeout(typingTimeoutRef.current);
+    broadcastTyping(false);
+
     setSending(true);
     setDraft('');
     const currentReply = replyingTo;
@@ -185,7 +310,6 @@ export default function DirectMessagesPage() {
       .select()
       .single();
 
-    // Fallback insert if optional columns are not yet synced
     if (res.error) {
       res = await supabase
         .from('messages')
@@ -260,6 +384,13 @@ export default function DirectMessagesPage() {
   const mySentMessages = messages.filter((m) => m.sender_id === user?.id);
   const lastMyMessage = mySentMessages[mySentMessages.length - 1];
 
+  // Determine Active Partner's Live Status
+  const isPartnerOnline = Boolean(
+    activePartner &&
+      (onlineUserIds.has(activePartner.id) ||
+        (partnerLastSeen && Date.now() - new Date(partnerLastSeen).getTime() < 45000))
+  );
+
   return (
     <div className="w-full max-w-4xl mx-auto h-[calc(100dvh-7rem)] md:h-[calc(100dvh-2rem)] md:my-4 border-0 sm:border border-ig-borderLight dark:border-white/15 sm:rounded-3xl overflow-hidden flex bg-white dark:bg-[#07080c] shadow-2xl">
       {/* Left Sidebar: Notes + People List */}
@@ -294,29 +425,50 @@ export default function DirectMessagesPage() {
               No other users yet. Create a second account or invite a friend to chat!
             </p>
           ) : (
-            filteredUsers.map((u) => (
-              <button
-                key={u.id}
-                type="button"
-                onClick={() => setActivePartner(u)}
-                className={`ig-tap w-full px-4 py-3 flex items-center gap-3 text-left hover:bg-neutral-50 dark:hover:bg-white/5 ${
-                  activePartner?.id === u.id ? 'bg-neutral-100 dark:bg-white/10' : ''
-                }`}
-              >
-                <Avatar src={u.avatar_url} username={u.username} size="md" />
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm font-semibold truncate">{u.full_name || u.username}</p>
-                  <p className="text-xs text-ig-mutedDark truncate">
-                    @{u.username} • Tap to message
-                  </p>
-                </div>
-              </button>
-            ))
+            filteredUsers.map((u) => {
+              const userIsOnline =
+                onlineUserIds.has(u.id) ||
+                (u.last_seen && Date.now() - new Date(u.last_seen).getTime() < 45000);
+
+              return (
+                <button
+                  key={u.id}
+                  type="button"
+                  onClick={() => setActivePartner(u)}
+                  className={`ig-tap w-full px-4 py-3 flex items-center gap-3 text-left hover:bg-neutral-50 dark:hover:bg-white/5 ${
+                    activePartner?.id === u.id ? 'bg-neutral-100 dark:bg-white/10' : ''
+                  }`}
+                >
+                  <div className="relative shrink-0">
+                    <Avatar src={u.avatar_url} username={u.username} size="md" />
+                    {userIsOnline && (
+                      <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#07080c]" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold truncate">
+                      {u.full_name || u.username}
+                    </p>
+                    <p
+                      className={`text-xs truncate ${
+                        userIsOnline
+                          ? 'text-emerald-400 font-medium'
+                          : 'text-ig-mutedDark'
+                      }`}
+                    >
+                      {userIsOnline
+                        ? 'Online'
+                        : formatLastSeen(u.last_seen, u.username)}
+                    </p>
+                  </div>
+                </button>
+              );
+            })
           )}
         </div>
       </div>
 
-      {/* Right Pane: FULL FIXED SCREEN 1-on-1 Chat (No Top Instagram Bar & No Bottom Nav Bar on Mobile) */}
+      {/* Right Pane: FULL FIXED SCREEN 1-on-1 Chat */}
       <div
         className={`${
           activePartner
@@ -336,7 +488,7 @@ export default function DirectMessagesPage() {
           </div>
         ) : (
           <>
-            {/* Fixed Top Chat Header (Only Back Arrow + User Info — No Instagram Logo, No Call Icons) */}
+            {/* Fixed Top Chat Header with Green Online Dot + Online / Typing... / Active Xm ago */}
             <div className="h-14 px-3.5 border-b border-ig-borderLight dark:border-white/10 ig-glass flex items-center gap-3 shrink-0">
               <button
                 type="button"
@@ -345,19 +497,42 @@ export default function DirectMessagesPage() {
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
-              <Avatar
-                src={activePartner.avatar_url}
-                username={activePartner.username}
-                size="sm"
-                to={`/profile/${activePartner.username}`}
-              />
+
+              {/* Profile Avatar with Green Online Dot on corner */}
+              <div className="relative shrink-0">
+                <Avatar
+                  src={activePartner.avatar_url}
+                  username={activePartner.username}
+                  size="sm"
+                  to={`/profile/${activePartner.username}`}
+                />
+                {isPartnerOnline && (
+                  <span
+                    title="Online"
+                    className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#0c0e16]"
+                  />
+                )}
+              </div>
+
               <Link to={`/profile/${activePartner.username}`} className="min-w-0 flex-1">
                 <p className="text-sm font-bold truncate">
                   {activePartner.full_name || activePartner.username}
                 </p>
-                <p className="text-[11px] text-ig-mutedDark truncate">
-                  @{activePartner.username}
-                </p>
+
+                {/* Status line below Name: Typing... -> Online -> Active Xm ago */}
+                {partnerTyping ? (
+                  <p className="text-[11px] font-semibold text-emerald-400 animate-pulse truncate">
+                    Typing...
+                  </p>
+                ) : isPartnerOnline ? (
+                  <p className="text-[11px] font-semibold text-emerald-400 truncate">
+                    Online
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-ig-mutedDark truncate">
+                    {formatLastSeen(partnerLastSeen, activePartner.username)}
+                  </p>
+                )}
               </Link>
             </div>
 
@@ -574,6 +749,23 @@ export default function DirectMessagesPage() {
                   );
                 })
               )}
+
+              {/* Live Typing Bubble inside chat thread */}
+              {partnerTyping && (
+                <div className="flex items-center gap-2">
+                  <Avatar
+                    src={activePartner.avatar_url}
+                    username={activePartner.username}
+                    size="xs"
+                  />
+                  <div className="px-3.5 py-2 rounded-2xl bg-neutral-100 dark:bg-[#191c26] border border-white/5 text-xs text-ig-mutedDark flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
+                  </div>
+                </div>
+              )}
+
               <div ref={bottomRef} />
             </div>
 
@@ -631,7 +823,7 @@ export default function DirectMessagesPage() {
                   type="text"
                   placeholder="Message..."
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={handleDraftChange}
                   className="flex-1 bg-transparent text-sm focus:outline-none"
                 />
 
