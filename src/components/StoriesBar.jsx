@@ -49,17 +49,13 @@ export default function StoriesBar() {
   const [selectedAudio, setSelectedAudio] = useState(null);
   const [uploading, setUploading] = useState(false);
 
-  // Story Viewer State
   const [viewerGroupIdx, setViewerGroupIdx] = useState(null);
   const [viewerItemIdx, setViewerItemIdx] = useState(0);
   const [progress, setProgress] = useState(0);
   const [muted, setMuted] = useState(false);
   const [floatingEmoji, setFloatingEmoji] = useState('');
-
-  // Rotating Floating Comment Bubble Index
   const [bubbleIdx, setBubbleIdx] = useState(0);
 
-  // Story Comments Bottom-Sheet State (with Reply & Hide)
   const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
   const [storyComments, setStoryComments] = useState([]);
   const [loadingComments, setLoadingComments] = useState(false);
@@ -67,71 +63,99 @@ export default function StoriesBar() {
   const [replyingToComment, setReplyingToComment] = useState(null);
   const [hiddenCommentIds, setHiddenCommentIds] = useState(new Set());
   const [sendingReply, setSendingReply] = useState(false);
-
-  // Own Story "Activity" (Who viewed your story) Bottom-Sheet
   const [activityDrawerOpen, setActivityDrawerOpen] = useState(false);
 
+  // Resilient Story Loader: Never fails even if sub-tables are empty
   const loadStories = useCallback(async () => {
-    const nowIso = new Date().toISOString();
-    const { data, error } = await supabase
+    const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    const { data: rawStories, error } = await supabase
       .from('stories')
-      .select(
-        `
-        id,
-        user_id,
-        media_url,
-        media_type,
-        caption,
-        song_title,
-        song_artist,
-        song_url,
-        song_cover,
-        audio_start,
-        audio_end,
-        video_start,
-        video_end,
-        created_at,
-        expires_at,
-        profiles:user_id (id, username, full_name, avatar_url),
-        story_likes (
-          user_id,
-          created_at,
-          profiles:user_id (id, username, full_name, avatar_url)
-        ),
-        story_views (
-          viewer_id,
-          created_at,
-          profiles:viewer_id (id, username, full_name, avatar_url)
-        ),
-        story_comments (
-          id,
-          user_id,
-          parent_id,
-          content,
-          is_reaction,
-          created_at,
-          profiles:user_id (id, username, full_name, avatar_url)
-        )
-      `
-      )
-      .gt('expires_at', nowIso)
+      .select('*')
+      .gt('created_at', cutoffIso)
       .order('created_at', { ascending: true });
 
-    if (error) {
-      console.error('Load stories error:', error.message);
+    if (error || !rawStories) {
+      console.error('Load stories error:', error?.message);
       return;
     }
 
+    if (rawStories.length === 0) {
+      setStoryGroups([]);
+      return;
+    }
+
+    const storyIds = rawStories.map((s) => s.id);
+    const ownerIds = Array.from(new Set(rawStories.map((s) => s.user_id)));
+
+    const [profilesRes, likesRes, viewsRes, commentsRes] = await Promise.allSettled([
+      supabase.from('profiles').select('id, username, full_name, avatar_url').in('id', ownerIds),
+      supabase.from('story_likes').select('*').in('story_id', storyIds),
+      supabase.from('story_views').select('*').in('story_id', storyIds),
+      supabase
+        .from('story_comments')
+        .select('*')
+        .in('story_id', storyIds)
+        .order('created_at', { ascending: true }),
+    ]);
+
+    const profilesList =
+      profilesRes.status === 'fulfilled' && profilesRes.value.data ? profilesRes.value.data : [];
+    const likesList =
+      likesRes.status === 'fulfilled' && likesRes.value.data ? likesRes.value.data : [];
+    const viewsList =
+      viewsRes.status === 'fulfilled' && viewsRes.value.data ? viewsRes.value.data : [];
+    const commentsList =
+      commentsRes.status === 'fulfilled' && commentsRes.value.data ? commentsRes.value.data : [];
+
+    // Fetch any extra profiles for likers/viewers/commenters
+    const extraUserIds = Array.from(
+      new Set([
+        ...likesList.map((l) => l.user_id),
+        ...viewsList.map((v) => v.viewer_id),
+        ...commentsList.map((c) => c.user_id),
+      ])
+    ).filter((id) => id && !profilesList.some((p) => p.id === id));
+
+    let extraProfiles = [];
+    if (extraUserIds.length > 0) {
+      const { data: ep } = await supabase
+        .from('profiles')
+        .select('id, username, full_name, avatar_url')
+        .in('id', extraUserIds);
+      extraProfiles = ep || [];
+    }
+
+    const profileMap = new Map(
+      [...profilesList, ...extraProfiles].map((p) => [p.id, p])
+    );
+
     const groupedMap = new Map();
-    for (const item of data || []) {
+    for (const item of rawStories) {
       const uid = item.user_id;
+      const ownerProf = profileMap.get(uid) || { id: uid, username: 'user' };
+
+      const enrichedItem = {
+        ...item,
+        profiles: ownerProf,
+        story_likes: likesList
+          .filter((l) => l.story_id === item.id)
+          .map((l) => ({ ...l, profiles: profileMap.get(l.user_id) || { username: 'user' } })),
+        story_views: viewsList
+          .filter((v) => v.story_id === item.id)
+          .map((v) => ({ ...v, profiles: profileMap.get(v.viewer_id) || { username: 'user' } })),
+        story_comments: commentsList
+          .filter((c) => c.story_id === item.id)
+          .map((c) => ({ ...c, profiles: profileMap.get(c.user_id) || { username: 'user' } })),
+      };
+
       if (!groupedMap.has(uid)) {
         groupedMap.set(uid, {
-          user: item.profiles || { id: uid, username: 'user' },
+          user: ownerProf,
           items: [],
         });
       }
-      groupedMap.get(uid).items.push(item);
+      groupedMap.get(uid).items.push(enrichedItem);
     }
 
     const allGroups = Array.from(groupedMap.values());
@@ -195,6 +219,8 @@ export default function StoriesBar() {
         }
       }
 
+      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
       const { error } = await supabase.from('stories').insert({
         user_id: user.id,
         media_url: publicUrl,
@@ -209,17 +235,18 @@ export default function StoriesBar() {
         video_start: storyPreview?.type === 'video' ? Number(videoStart || 0) : 0,
         video_end:
           storyPreview?.type === 'video' && videoEnd > 0 ? Number(videoEnd) : null,
+        expires_at: expiresAt,
       });
 
       if (error) throw error;
 
-      toast.success('Story added for 24 hours!');
+      toast.success('Story added! Tap your story to view.');
       setUploadOpen(false);
       setStoryFile(null);
       setStoryPreview(null);
       setStoryCaption('');
       setSelectedAudio(null);
-      loadStories();
+      await loadStories();
     } catch (err) {
       toast.error(err.message || 'Could not upload story.');
     } finally {
@@ -231,7 +258,6 @@ export default function StoriesBar() {
   const activeStory = activeGroup?.items?.[viewerItemIdx] || null;
   const isOwnActiveStory = Boolean(activeStory && activeStory.user_id === user?.id);
 
-  // Sync comments list whenever activeStory changes
   useEffect(() => {
     if (!activeStory) return;
     setBubbleIdx(0);
@@ -242,13 +268,17 @@ export default function StoriesBar() {
     setStoryComments(initialComments);
   }, [activeStory?.id]);
 
-  // Rotate floating comment bubble every 2.8s
   const visibleFloatingBubbles = storyComments.filter(
     (c) => !hiddenCommentIds.has(c.id) && !c.parent_id
   );
 
   useEffect(() => {
-    if (!activeStory || visibleFloatingBubbles.length <= 1 || commentsDrawerOpen || activityDrawerOpen) {
+    if (
+      !activeStory ||
+      visibleFloatingBubbles.length <= 1 ||
+      commentsDrawerOpen ||
+      activityDrawerOpen
+    ) {
       return;
     }
     const rotTimer = setInterval(() => {
@@ -257,7 +287,6 @@ export default function StoriesBar() {
     return () => clearInterval(rotTimer);
   }, [activeStory?.id, visibleFloatingBubbles.length, commentsDrawerOpen, activityDrawerOpen]);
 
-  // Automatically record Story View when watching someone else's story
   useEffect(() => {
     if (!activeStory || !user?.id || activeStory.user_id === user.id) return;
     const alreadyViewed = (activeStory.story_views || []).some(
@@ -376,7 +405,6 @@ export default function StoriesBar() {
     if (viewerAudioRef.current) viewerAudioRef.current.muted = muted;
   }, [muted]);
 
-  // Progress timer (pauses while Comments or Activity drawer is open)
   useEffect(() => {
     if (!activeStory || commentsDrawerOpen || activityDrawerOpen) return;
     const clipSec =
@@ -450,7 +478,6 @@ export default function StoriesBar() {
     }
   };
 
-  // Comments stay on the Story (with nested Reply support)
   const handleSendStoryComment = async (textToSend, isReaction = false) => {
     const clean = textToSend.trim();
     if (!clean || !activeStory || !user || sendingReply) return;
@@ -470,13 +497,21 @@ export default function StoriesBar() {
         content: clean,
         is_reaction: isReaction,
       })
-      .select(
-        'id, user_id, parent_id, content, is_reaction, created_at, profiles:user_id (id, username, full_name, avatar_url)'
-      )
+      .select('*')
       .single();
 
     if (!error && data) {
-      setStoryComments((prev) => [...prev, data]);
+      const enrichedComment = {
+        ...data,
+        profiles: {
+          id: user.id,
+          username: profile?.username || 'user',
+          full_name: profile?.full_name || '',
+          avatar_url: profile?.avatar_url || null,
+        },
+      };
+
+      setStoryComments((prev) => [...prev, enrichedComment]);
       setStoryGroups((prev) =>
         prev.map((g, gIdx) => {
           if (gIdx !== viewerGroupIdx) return g;
@@ -486,7 +521,7 @@ export default function StoriesBar() {
               if (iIdx !== viewerItemIdx) return item;
               return {
                 ...item,
-                story_comments: [...(item.story_comments || []), data],
+                story_comments: [...(item.story_comments || []), enrichedComment],
               };
             }),
           };
@@ -510,12 +545,20 @@ export default function StoriesBar() {
     setLoadingComments(true);
     const { data } = await supabase
       .from('story_comments')
-      .select(
-        'id, user_id, parent_id, content, is_reaction, created_at, profiles:user_id (id, username, full_name, avatar_url)'
-      )
+      .select('*')
       .eq('story_id', activeStory.id)
       .order('created_at', { ascending: true });
-    setStoryComments(data || []);
+
+    const list = data || [];
+    const uids = Array.from(new Set(list.map((c) => c.user_id)));
+    const { data: profs } = uids.length
+      ? await supabase.from('profiles').select('id, username, full_name, avatar_url').in('id', uids)
+      : { data: [] };
+    const pMap = new Map((profs || []).map((p) => [p.id, p]));
+
+    setStoryComments(
+      list.map((c) => ({ ...c, profiles: pMap.get(c.user_id) || { username: 'user' } }))
+    );
     setLoadingComments(false);
   };
 
@@ -542,7 +585,6 @@ export default function StoriesBar() {
   const storyLikesList = activeStory?.story_likes || [];
   const storyLikeCount = storyLikesList.length;
 
-  // Combine viewers & likers for Activity ("Who viewed your story") sheet
   const likedUserIdSet = new Set(storyLikesList.map((l) => l.user_id));
   const mergedViewersMap = new Map();
   for (const v of activeStory?.story_views || []) {
@@ -585,29 +627,38 @@ export default function StoriesBar() {
   return (
     <>
       <section className="flex items-center gap-3.5 overflow-x-auto no-scrollbar px-3.5 sm:px-0 pb-4 mb-3 border-b border-ig-borderLight dark:border-white/10">
-        {/* Your Story Circle: Red/Orange Ring ONLY when myStoryGroup exists */}
+        {/* Your Story Circle: Orange-Red Gradient Ring ONLY when myStoryGroup exists */}
         <div className="flex flex-col items-center gap-1 shrink-0">
           <div className="relative">
-            <Avatar
-              src={profile?.avatar_url}
-              username={profile?.username}
-              size="lg"
-              hasStory={Boolean(myStoryGroup)}
+            <button
+              type="button"
               onClick={() => {
                 if (myStoryGroup) {
-                  loadStories();
                   setViewerGroupIdx(myStoryGroupIndex);
                   setViewerItemIdx(0);
                 } else {
                   setUploadOpen(true);
                 }
               }}
-            />
+              className={`ig-tap rounded-full block ${
+                myStoryGroup
+                  ? 'p-[2.5px] bg-gradient-to-tr from-amber-400 via-orange-500 to-pink-600 shadow-[0_0_12px_rgba(249,115,22,0.45)]'
+                  : ''
+              }`}
+            >
+              <div className={myStoryGroup ? 'p-[2px] rounded-full bg-white dark:bg-[#07080c]' : ''}>
+                <Avatar src={profile?.avatar_url} username={profile?.username} size="lg" />
+              </div>
+            </button>
+
             <button
               type="button"
-              onClick={() => setUploadOpen(true)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setUploadOpen(true);
+              }}
               title="Add to story"
-              className="ig-tap absolute bottom-0 right-0 w-5 h-5 rounded-full bg-ig-blue text-white border-2 border-white dark:border-black flex items-center justify-center"
+              className="ig-tap absolute bottom-0 right-0 w-5 h-5 rounded-full bg-ig-blue text-white border-2 border-white dark:border-black flex items-center justify-center z-10"
             >
               <Plus className="w-3.5 h-3.5 stroke-[3]" />
             </button>
@@ -617,7 +668,7 @@ export default function StoriesBar() {
           </span>
         </div>
 
-        {/* Active Stories of Other Users (Only users with active stories appear with ring) */}
+        {/* Active Stories of Other Users */}
         {otherGroups.map((group) => {
           const actualIdx = storyGroups.findIndex((g) => g.user.id === group.user.id);
           return (
@@ -630,12 +681,15 @@ export default function StoriesBar() {
               }}
               className="ig-tap flex flex-col items-center gap-1 shrink-0"
             >
-              <Avatar
-                src={group.user.avatar_url}
-                username={group.user.username}
-                size="lg"
-                hasStory
-              />
+              <div className="p-[2.5px] rounded-full bg-gradient-to-tr from-amber-400 via-orange-500 to-pink-600 shadow-[0_0_12px_rgba(249,115,22,0.45)]">
+                <div className="p-[2px] rounded-full bg-white dark:bg-[#07080c]">
+                  <Avatar
+                    src={group.user.avatar_url}
+                    username={group.user.username}
+                    size="lg"
+                  />
+                </div>
+              </div>
               <span className="text-[11px] max-w-[68px] truncate">{group.user.username}</span>
             </button>
           );
@@ -750,7 +804,7 @@ export default function StoriesBar() {
       {/* Full-Screen Story Viewer */}
       {activeGroup && activeStory && (
         <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
-          <div className="relative w-full max-w-[420px] h-full sm:h-[92vh] sm:rounded-3xl overflow-hidden bg-neutral-950 flex flex-col justify-between border-0 sm:border border-white/15">
+          <div className="relative w-full max-w-[420px] h-[100dvh] sm:h-[92vh] sm:rounded-3xl overflow-hidden bg-neutral-950 flex flex-col justify-between border-0 sm:border border-white/15">
             {/* Top Progress Bars + User Header */}
             <div className="absolute top-0 inset-x-0 z-20 p-3 bg-gradient-to-b from-black/85 to-transparent space-y-2">
               <div className="flex gap-1">
@@ -830,7 +884,7 @@ export default function StoriesBar() {
               </div>
             </div>
 
-            {/* Center Media + Floating Rising Hearts on Own Story */}
+            {/* Center Media + Flying Rising Hearts */}
             <div className="relative w-full h-full flex items-center justify-center">
               {activeStory.media_type === 'video' ? (
                 <video
@@ -862,7 +916,6 @@ export default function StoriesBar() {
                 />
               )}
 
-              {/* Floating Rising Heart Badge when Own Story has Likes */}
               {isOwnActiveStory && storyLikeCount > 0 && (
                 <div className="absolute bottom-28 left-5 z-20 pointer-events-none flex items-center gap-1 animate-bounce">
                   <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-pink-500 to-amber-500 flex items-center justify-center shadow-lg">
@@ -912,7 +965,6 @@ export default function StoriesBar() {
                 <p className="text-xs text-center text-white/95 px-2">{activeStory.caption}</p>
               )}
 
-              {/* Rotating Floating Comment Pill (Shown on BOTH Own Story & Others' Story — Tap to open Reply/Hide Popup) */}
               {currentFloatingBubble && (
                 <div className="flex items-center justify-start">
                   <button
@@ -940,7 +992,6 @@ export default function StoriesBar() {
               )}
 
               {isOwnActiveStory ? (
-                /* OWN STORY BOTTOM BAR: Activity (Stacked Avatars) + Comments + Share + Delete */
                 <div className="flex items-center justify-between pt-1 border-t border-white/10">
                   <button
                     type="button"
@@ -1003,7 +1054,6 @@ export default function StoriesBar() {
                   </div>
                 </div>
               ) : (
-                /* OTHER USER'S STORY BOTTOM BAR: "Send message" + Heart + Comment + Share */
                 <div className="flex items-center gap-2 pt-1">
                   <form
                     onSubmit={(e) => {
@@ -1069,7 +1119,7 @@ export default function StoriesBar() {
               )}
             </div>
 
-            {/* OWN STORY "ACTIVITY" BOTTOM-SHEET ("Who viewed your story" + Heart Badge on Likers) */}
+            {/* OWN STORY "ACTIVITY" BOTTOM-SHEET */}
             {activityDrawerOpen && (
               <div
                 onClick={() => setActivityDrawerOpen(false)}
@@ -1079,7 +1129,6 @@ export default function StoriesBar() {
                   onClick={(e) => e.stopPropagation()}
                   className="w-full h-[68%] bg-[#12141f] text-white rounded-t-3xl border-t border-white/15 flex flex-col overflow-hidden animate-sheet-up"
                 >
-                  {/* Top Thumbnail + Stats Header (Matches 1000076327.jpg) */}
                   <div className="p-4 border-b border-white/10 flex items-center justify-between shrink-0">
                     <div className="flex items-center gap-3">
                       <div className="w-11 h-16 rounded-xl overflow-hidden bg-black border border-white/20">
@@ -1127,7 +1176,6 @@ export default function StoriesBar() {
                     </div>
                   </div>
 
-                  {/* Who viewed your story list */}
                   <div className="flex-1 overflow-y-auto p-4 space-y-3">
                     <h4 className="text-xs font-bold text-white/90">
                       Who viewed your story
@@ -1157,7 +1205,6 @@ export default function StoriesBar() {
                                 username={viewer.profile?.username}
                                 size="sm"
                               />
-                              {/* Pink/Red Heart Badge on Avatar Corner for Likers (Matches 1000076327.jpg) */}
                               {viewer.liked && (
                                 <span
                                   title="Liked your story"
@@ -1189,7 +1236,7 @@ export default function StoriesBar() {
               </div>
             )}
 
-            {/* STORY COMMENTS BOTTOM-SHEET (Matches 1000076335.jpg with Reply, Hide & Emoji Bar) */}
+            {/* STORY COMMENTS BOTTOM-SHEET */}
             {commentsDrawerOpen && (
               <div
                 onClick={() => setCommentsDrawerOpen(false)}
@@ -1309,7 +1356,6 @@ export default function StoriesBar() {
                     </div>
                   )}
 
-                  {/* Quick Emoji Bar + Comment Input (Matches 1000076335.jpg) */}
                   <div className="p-3 border-t border-white/10 bg-[#0d0f18] space-y-2.5 shrink-0">
                     <div className="flex items-center justify-between px-1">
                       {STORY_QUICK_EMOJIS.map((em) => (

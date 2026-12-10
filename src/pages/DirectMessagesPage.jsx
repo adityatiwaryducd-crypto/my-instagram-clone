@@ -39,11 +39,8 @@ export default function DirectMessagesPage() {
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
 
-  // Reply to a specific message & Reaction Picker
   const [replyingTo, setReplyingTo] = useState(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState(null);
-
-  // Full-screen player for Shared Reel inside Chat
   const [playingSharedReel, setPlayingSharedReel] = useState(null);
 
   useEffect(() => {
@@ -74,29 +71,7 @@ export default function DirectMessagesPage() {
     setLoadingMessages(true);
     const { data, error } = await supabase
       .from('messages')
-      .select(
-        `
-        id,
-        sender_id,
-        receiver_id,
-        content,
-        media_url,
-        media_type,
-        reply_to_id,
-        reply_to_text,
-        reply_to_sender,
-        reaction,
-        is_seen,
-        note_preview,
-        note_song_title,
-        note_song_artist,
-        shared_reel_id,
-        shared_reel_url,
-        shared_reel_caption,
-        shared_reel_owner,
-        created_at
-      `
-      )
+      .select('*')
       .or(
         `and(sender_id.eq.${user.id},receiver_id.eq.${activePartner.id}),and(sender_id.eq.${activePartner.id},receiver_id.eq.${user.id})`
       )
@@ -106,7 +81,6 @@ export default function DirectMessagesPage() {
     if (!error && data) {
       setMessages(data);
 
-      // Mark unread messages from partner as Seen
       const unreadIds = data
         .filter((m) => m.sender_id === activePartner.id && !m.is_seen)
         .map((m) => m.id);
@@ -131,7 +105,6 @@ export default function DirectMessagesPage() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Real-time INSERT & UPDATE (for reactions & Seen receipts)
   useEffect(() => {
     if (!user?.id) return;
     const channel = supabase
@@ -199,7 +172,7 @@ export default function DirectMessagesPage() {
     };
     setMessages((prev) => [...prev, optimistic]);
 
-    const { data, error } = await supabase
+    let res = await supabase
       .from('messages')
       .insert({
         sender_id: user.id,
@@ -212,16 +185,28 @@ export default function DirectMessagesPage() {
       .select()
       .single();
 
-    if (error) {
+    // Fallback insert if optional columns are not yet synced
+    if (res.error) {
+      res = await supabase
+        .from('messages')
+        .insert({
+          sender_id: user.id,
+          receiver_id: activePartner.id,
+          content: clean,
+        })
+        .select()
+        .single();
+    }
+
+    if (res.error) {
       setMessages((prev) => prev.filter((m) => m.id !== tempId));
-      toast.error(error.message || 'Could not send message.');
-    } else if (data) {
-      setMessages((prev) => prev.map((m) => (m.id === tempId ? data : m)));
+      toast.error(res.error.message || 'Could not send message.');
+    } else if (res.data) {
+      setMessages((prev) => prev.map((m) => (m.id === tempId ? res.data : m)));
     }
     setSending(false);
   };
 
-  // Send Photo or Video from Camera or Gallery
   const handleSendMedia = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -272,12 +257,11 @@ export default function DirectMessagesPage() {
     );
   });
 
-  // Find latest message sent by me to show "Seen" beneath it
   const mySentMessages = messages.filter((m) => m.sender_id === user?.id);
   const lastMyMessage = mySentMessages[mySentMessages.length - 1];
 
   return (
-    <div className="w-full max-w-4xl mx-auto h-[calc(100vh-7rem)] md:h-[calc(100vh-2rem)] md:my-4 border-0 sm:border border-ig-borderLight dark:border-white/15 sm:rounded-3xl overflow-hidden flex bg-white dark:bg-[#07080c] shadow-2xl">
+    <div className="w-full max-w-4xl mx-auto h-[calc(100dvh-7rem)] md:h-[calc(100dvh-2rem)] md:my-4 border-0 sm:border border-ig-borderLight dark:border-white/15 sm:rounded-3xl overflow-hidden flex bg-white dark:bg-[#07080c] shadow-2xl">
       {/* Left Sidebar: Notes + People List */}
       <div
         className={`w-full md:w-80 border-r border-ig-borderLight dark:border-white/10 flex flex-col ${
@@ -332,10 +316,12 @@ export default function DirectMessagesPage() {
         </div>
       </div>
 
-      {/* Right Pane: Active Interactive 1-on-1 Chat (No Phone/Video Icons) */}
+      {/* Right Pane: FULL FIXED SCREEN 1-on-1 Chat (No Top Instagram Bar & No Bottom Nav Bar on Mobile) */}
       <div
-        className={`flex-1 flex flex-col ${
-          activePartner ? 'flex' : 'hidden md:flex'
+        className={`${
+          activePartner
+            ? 'fixed inset-0 z-40 h-[100dvh] w-full md:static md:z-auto md:h-full md:flex-1 flex flex-col bg-white dark:bg-[#07080c] overflow-hidden'
+            : 'hidden md:flex md:flex-1 flex-col bg-white dark:bg-[#07080c]'
         }`}
       >
         {!activePartner ? (
@@ -350,8 +336,8 @@ export default function DirectMessagesPage() {
           </div>
         ) : (
           <>
-            {/* Clean Chat Header (Only Back Arrow + Partner Info — No Call/Video Icons) */}
-            <div className="h-14 px-4 border-b border-ig-borderLight dark:border-white/10 ig-glass flex items-center gap-3 shrink-0">
+            {/* Fixed Top Chat Header (Only Back Arrow + User Info — No Instagram Logo, No Call Icons) */}
+            <div className="h-14 px-3.5 border-b border-ig-borderLight dark:border-white/10 ig-glass flex items-center gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setActivePartner(null)}
@@ -365,7 +351,7 @@ export default function DirectMessagesPage() {
                 size="sm"
                 to={`/profile/${activePartner.username}`}
               />
-              <Link to={`/profile/${activePartner.username}`} className="min-w-0">
+              <Link to={`/profile/${activePartner.username}`} className="min-w-0 flex-1">
                 <p className="text-sm font-bold truncate">
                   {activePartner.full_name || activePartner.username}
                 </p>
@@ -375,8 +361,8 @@ export default function DirectMessagesPage() {
               </Link>
             </div>
 
-            {/* Messages Thread */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            {/* Scrollable Messages Area */}
+            <div className="flex-1 overflow-y-auto p-4 space-y-3 overscroll-contain">
               {loadingMessages ? (
                 <div className="py-12 flex justify-center">
                   <Loader2 className="w-6 h-6 animate-spin text-ig-blue" />
@@ -407,7 +393,6 @@ export default function DirectMessagesPage() {
                       key={m.id}
                       className={`group flex flex-col ${isMine ? 'items-end' : 'items-start'} gap-1`}
                     >
-                      {/* Quoted Reply Header ("Replied to you") */}
                       {m.reply_to_text && (
                         <div
                           className={`text-[10px] text-ig-mutedDark flex flex-col ${
@@ -427,7 +412,6 @@ export default function DirectMessagesPage() {
                         </div>
                       )}
 
-                      {/* Instagram-Style "Replied to your note" Card */}
                       {hasNoteCard && (
                         <div
                           className={`flex flex-col ${
@@ -456,7 +440,6 @@ export default function DirectMessagesPage() {
                         </div>
                       )}
 
-                      {/* Shared Reel Video Card */}
                       {hasSharedReel && (
                         <button
                           type="button"
@@ -491,7 +474,6 @@ export default function DirectMessagesPage() {
                         </button>
                       )}
 
-                      {/* Camera / Gallery Photo or Video Message */}
                       {hasMedia && (
                         <div className="max-w-[230px] rounded-2xl overflow-hidden border border-white/15 bg-black shadow-md">
                           {m.media_type === 'video' ? (
@@ -511,7 +493,6 @@ export default function DirectMessagesPage() {
                         </div>
                       )}
 
-                      {/* Message Bubble + Hover Reply & Emoji React Buttons */}
                       {showTextBubble && (
                         <div
                           className={`flex items-center gap-1.5 max-w-[82%] ${
@@ -529,7 +510,6 @@ export default function DirectMessagesPage() {
                             {m.content}
                           </div>
 
-                          {/* Reply & React Action Buttons */}
                           <div className="flex items-center gap-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
                             <button
                               type="button"
@@ -562,7 +542,6 @@ export default function DirectMessagesPage() {
                         </div>
                       )}
 
-                      {/* Quick Reaction Bar Popup */}
                       {reactionPickerMsgId === m.id && (
                         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-[#181b26] border border-white/15 shadow-lg">
                           {MESSAGE_REACTIONS.map((em) => (
@@ -578,7 +557,6 @@ export default function DirectMessagesPage() {
                         </div>
                       )}
 
-                      {/* Message Reaction Pill (e.g. 👍) */}
                       {m.reaction && (
                         <button
                           type="button"
@@ -589,7 +567,6 @@ export default function DirectMessagesPage() {
                         </button>
                       )}
 
-                      {/* Seen Receipt below last sent message */}
                       {isLastMyMsg && m.is_seen && (
                         <span className="text-[10px] text-ig-mutedDark pr-1">Seen</span>
                       )}
@@ -600,9 +577,8 @@ export default function DirectMessagesPage() {
               <div ref={bottomRef} />
             </div>
 
-            {/* Active Reply Preview Strip */}
             {replyingTo && (
-              <div className="px-4 py-2 bg-neutral-100 dark:bg-white/10 border-t border-white/10 flex items-center justify-between text-xs">
+              <div className="px-4 py-2 bg-neutral-100 dark:bg-white/10 border-t border-white/10 flex items-center justify-between text-xs shrink-0">
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold text-ig-blue">
                     Replying to @{replyingTo.senderName}
@@ -615,12 +591,11 @@ export default function DirectMessagesPage() {
               </div>
             )}
 
-            {/* Bottom Input Bar: Blue Camera Button + Message Input + Gallery & Send */}
+            {/* Fixed Bottom Input Bar */}
             <form
               onSubmit={handleSendMessage}
-              className="p-3 border-t border-ig-borderLight dark:border-white/10 ig-glass flex items-center gap-2"
+              className="p-2.5 px-3 border-t border-ig-borderLight dark:border-white/10 ig-glass flex items-center gap-2 shrink-0"
             >
-              {/* Hidden Camera & Gallery File Inputs */}
               <input
                 ref={cameraInputRef}
                 type="file"
@@ -637,7 +612,6 @@ export default function DirectMessagesPage() {
                 className="hidden"
               />
 
-              {/* Blue Circular Camera Button */}
               <button
                 type="button"
                 disabled={uploadingMedia}
@@ -661,7 +635,6 @@ export default function DirectMessagesPage() {
                   className="flex-1 bg-transparent text-sm focus:outline-none"
                 />
 
-                {/* Gallery Icon */}
                 <button
                   type="button"
                   disabled={uploadingMedia}

@@ -34,7 +34,6 @@ export default function ProfilePage() {
   const [savedPosts, setSavedPosts] = useState([]);
   const [hasActiveStory, setHasActiveStory] = useState(false);
 
-  // Full Followers & Following Lists
   const [followersList, setFollowersList] = useState([]);
   const [followingList, setFollowingList] = useState([]);
   const [myOutgoingMap, setMyOutgoingMap] = useState(new Map());
@@ -47,12 +46,10 @@ export default function ProfilePage() {
   const [bioInput, setBioInput] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
-  // Post Detail Modal (with Song Playback & Nested Comments)
   const [selectedPostId, setSelectedPostId] = useState(null);
   const [commentPost, setCommentPost] = useState(null);
 
-  // Instagram-Style Followers / Following Modal (Only 2 Tabs: followers | following)
-  const [followSheetTab, setFollowSheetTab] = useState(null); // 'followers' | 'following' | null
+  const [followSheetTab, setFollowSheetTab] = useState(null);
   const [followSearch, setFollowSearch] = useState('');
 
   const isOwnProfile =
@@ -84,8 +81,9 @@ export default function ProfilePage() {
       setFullNameInput(currentProf.full_name || '');
       setBioInput(currentProf.bio || '');
 
-      const nowIso = new Date().toISOString();
+      const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
+      // Fetch follows rows plainly (without fragile FK join names)
       const [
         postsRes,
         followersRes,
@@ -123,21 +121,17 @@ export default function ProfilePage() {
           .order('created_at', { ascending: false }),
         supabase
           .from('follows')
-          .select(
-            'id, follower_id, status, profiles:follower_id (id, username, full_name, avatar_url)'
-          )
+          .select('id, follower_id, following_id, status, created_at')
           .eq('following_id', currentProf.id),
         supabase
           .from('follows')
-          .select(
-            'id, following_id, status, profiles:following_id (id, username, full_name, avatar_url)'
-          )
+          .select('id, follower_id, following_id, status, created_at')
           .eq('follower_id', currentProf.id),
         supabase
           .from('stories')
           .select('id')
           .eq('user_id', currentProf.id)
-          .gt('expires_at', nowIso)
+          .gt('created_at', cutoffIso)
           .limit(1),
         user?.id
           ? supabase
@@ -149,12 +143,50 @@ export default function ProfilePage() {
           .from('profiles')
           .select('id, username, full_name, avatar_url')
           .neq('id', user?.id || '')
-          .limit(25),
+          .limit(30),
       ]);
 
+      const rawFollowers = followersRes.data || [];
+      const rawFollowing = followingRes.data || [];
+
+      // Fetch profile details for all followers & following IDs
+      const relatedIds = Array.from(
+        new Set([
+          ...rawFollowers.map((r) => r.follower_id),
+          ...rawFollowing.map((r) => r.following_id),
+        ])
+      ).filter(Boolean);
+
+      let profileLookup = new Map();
+      if (relatedIds.length > 0) {
+        const { data: relProfs } = await supabase
+          .from('profiles')
+          .select('id, username, full_name, avatar_url')
+          .in('id', relatedIds);
+        profileLookup = new Map((relProfs || []).map((p) => [p.id, p]));
+      }
+
+      setFollowersList(
+        rawFollowers.map((r) => ({
+          ...r,
+          profiles: profileLookup.get(r.follower_id) || {
+            id: r.follower_id,
+            username: 'user',
+          },
+        }))
+      );
+
+      setFollowingList(
+        rawFollowing.map((r) => ({
+          ...r,
+          profiles: profileLookup.get(r.following_id) || {
+            id: r.following_id,
+            username: 'user',
+          },
+        }))
+      );
+
       setPosts(postsRes.data || []);
-      setFollowersList(followersRes.data || []);
-      setFollowingList(followingRes.data || []);
       setHasActiveStory((storiesRes.data || []).length > 0);
       setSuggestedUsers(otherProfilesRes.data || []);
 
@@ -250,13 +282,11 @@ export default function ProfilePage() {
     }
   };
 
-  // Send Follow Request or Cancel Pending Request
-  const handleToggleFollowUser = async (targetUserId, targetUsername = 'user') => {
+  const handleToggleFollowUser = async (targetUserId, targetUsername = 'user', targetUserObj = null) => {
     if (!user || !targetUserId || targetUserId === user.id) return;
     const currentStatus = myOutgoingMap.get(targetUserId);
 
     if (currentStatus) {
-      // Unfollow or Cancel Request
       const next = new Map(myOutgoingMap);
       next.delete(targetUserId);
       setMyOutgoingMap(next);
@@ -273,35 +303,44 @@ export default function ProfilePage() {
         .match({ follower_id: user.id, following_id: targetUserId });
       toast(currentStatus === 'pending' ? 'Request cancelled' : `Unfollowed @${targetUsername}`);
     } else {
-      // Send Follow Request ('pending')
       const next = new Map(myOutgoingMap);
       next.set(targetUserId, 'pending');
       setMyOutgoingMap(next);
 
+      // Clean delete + insert (works even without composite unique index)
+      await supabase
+        .from('follows')
+        .delete()
+        .match({ follower_id: user.id, following_id: targetUserId });
+
       const { data, error } = await supabase
         .from('follows')
-        .upsert(
-          {
-            follower_id: user.id,
-            following_id: targetUserId,
-            status: 'pending',
-          },
-          { onConflict: 'follower_id,following_id' }
-        )
-        .select(
-          'id, following_id, status, profiles:following_id (id, username, full_name, avatar_url)'
-        )
+        .insert({
+          follower_id: user.id,
+          following_id: targetUserId,
+          status: 'pending',
+        })
+        .select('*')
         .single();
 
       if (!error && data) {
+        const personProf =
+          targetUserObj ||
+          suggestedUsers.find((u) => u.id === targetUserId) || {
+            id: targetUserId,
+            username: targetUsername,
+          };
+
         if (isOwnProfile) {
           setFollowingList((prev) =>
-            prev.some((f) => f.following_id === targetUserId) ? prev : [data, ...prev]
+            prev.some((f) => f.following_id === targetUserId)
+              ? prev
+              : [{ ...data, profiles: personProf }, ...prev]
           );
         } else if (targetProfile?.id === targetUserId) {
           setFollowersList((prev) => [
             ...prev,
-            { id: data.id, follower_id: user.id, status: 'pending', profiles: myProfile },
+            { ...data, profiles: myProfile },
           ]);
         }
         toast.success(`Follow request sent to @${targetUsername}!`);
@@ -309,7 +348,6 @@ export default function ProfilePage() {
     }
   };
 
-  // Remove a Follower (on own profile)
   const handleRemoveFollower = async (followerId) => {
     if (!user || !isOwnProfile) return;
     setFollowersList((prev) => prev.filter((f) => f.follower_id !== followerId));
@@ -320,7 +358,6 @@ export default function ProfilePage() {
     toast.success('Follower removed');
   };
 
-  // Post interactions inside Profile Post Modal
   const handleToggleLikePost = async (postId, currentlyLiked) => {
     if (!user) return;
     const updateList = (list) =>
@@ -400,7 +437,6 @@ export default function ProfilePage() {
 
   const profileFollowStatus = myOutgoingMap.get(targetProfile.id);
 
-  // Filtered list inside Followers / Following Modal
   const rawFollowItems =
     followSheetTab === 'followers' ? followersList : followingList;
   const filteredFollowItems = rawFollowItems.filter((row) => {
@@ -424,16 +460,24 @@ export default function ProfilePage() {
 
   return (
     <div className="w-full max-w-2xl mx-auto px-4 pt-5 sm:pt-8">
-      {/* Top Profile Header */}
       <div className="flex items-start gap-5 sm:gap-10 pb-6 border-b border-ig-borderLight dark:border-white/10">
         <div className="relative shrink-0">
-          {/* Red/Orange Ring ONLY if user has an Active Story */}
-          <Avatar
-            src={targetProfile.avatar_url}
-            username={targetProfile.username}
-            size="xl"
-            hasStory={hasActiveStory}
-          />
+          <div
+            className={
+              hasActiveStory
+                ? 'p-[3px] rounded-full bg-gradient-to-tr from-amber-400 via-orange-500 to-pink-600'
+                : ''
+            }
+          >
+            <div className={hasActiveStory ? 'p-[2px] rounded-full bg-white dark:bg-[#07080c]' : ''}>
+              <Avatar
+                src={targetProfile.avatar_url}
+                username={targetProfile.username}
+                size="xl"
+              />
+            </div>
+          </div>
+
           {isOwnProfile && (
             <>
               <button
@@ -474,7 +518,11 @@ export default function ProfilePage() {
                 <button
                   type="button"
                   onClick={() =>
-                    handleToggleFollowUser(targetProfile.id, targetProfile.username)
+                    handleToggleFollowUser(
+                      targetProfile.id,
+                      targetProfile.username,
+                      targetProfile
+                    )
                   }
                   className={`px-4 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 ${
                     profileFollowStatus
@@ -621,7 +669,7 @@ export default function ProfilePage() {
         </div>
       )}
 
-      {/* Instagram-Style Followers & Following View (ONLY 2 Tabs — No Subscriptions) */}
+      {/* Full Fixed Followers & Following View (2 Tabs Only) */}
       {followSheetTab && (
         <div
           onTouchStart={(e) => {
@@ -634,9 +682,8 @@ export default function ProfilePage() {
             if (dx > 50 && followSheetTab === 'following') setFollowSheetTab('followers');
             swipeStartXRef.current = null;
           }}
-          className="fixed inset-0 z-50 bg-white dark:bg-[#07080c] text-black dark:text-white flex flex-col animate-fade-in"
+          className="fixed inset-0 z-50 h-[100dvh] bg-white dark:bg-[#07080c] text-black dark:text-white flex flex-col animate-fade-in"
         >
-          {/* Top Header */}
           <div className="h-14 px-4 border-b border-ig-borderLight dark:border-white/10 ig-glass flex items-center justify-between shrink-0">
             <div className="flex items-center gap-3">
               <button
@@ -651,7 +698,6 @@ export default function ProfilePage() {
             <span className="w-6" />
           </div>
 
-          {/* 2 Tabs Only: X followers | Y following */}
           <div className="grid grid-cols-2 border-b border-ig-borderLight dark:border-white/10 shrink-0">
             <button
               type="button"
@@ -678,7 +724,6 @@ export default function ProfilePage() {
             </button>
           </div>
 
-          {/* Search & List */}
           <div className="flex-1 overflow-y-auto max-w-lg w-full mx-auto px-4 py-3 space-y-4">
             <div className="relative">
               <Search className="w-4 h-4 text-ig-mutedDark absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -735,7 +780,11 @@ export default function ProfilePage() {
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    handleToggleFollowUser(person.id, person.username)
+                                    handleToggleFollowUser(
+                                      person.id,
+                                      person.username,
+                                      person
+                                    )
                                   }
                                   className="ig-primary-btn px-3.5 py-1.5 rounded-xl text-xs font-semibold"
                                 >
@@ -763,7 +812,11 @@ export default function ProfilePage() {
                             <button
                               type="button"
                               onClick={() =>
-                                handleToggleFollowUser(person.id, person.username)
+                                handleToggleFollowUser(
+                                  person.id,
+                                  person.username,
+                                  person
+                                )
                               }
                               className={`px-4 py-1.5 rounded-xl text-xs font-semibold ${
                                 outStatus
@@ -786,7 +839,6 @@ export default function ProfilePage() {
               </div>
             )}
 
-            {/* Suggested for you at bottom (Matches 1000076343.jpg) */}
             {filteredSuggested.length > 0 && (
               <div className="pt-4 border-t border-ig-borderLight dark:border-white/10 space-y-3">
                 <h3 className="text-sm font-bold">Suggested for you</h3>
@@ -817,7 +869,9 @@ export default function ProfilePage() {
 
                       <button
                         type="button"
-                        onClick={() => handleToggleFollowUser(sug.id, sug.username)}
+                        onClick={() =>
+                          handleToggleFollowUser(sug.id, sug.username, sug)
+                        }
                         className={`px-4 py-1.5 rounded-xl text-xs font-semibold shrink-0 ${
                           outStatus
                             ? 'ig-tap bg-neutral-200 dark:bg-white/10 text-black dark:text-white'
@@ -884,7 +938,7 @@ export default function ProfilePage() {
         </div>
       )}
 
-      {/* Full Interactive Post Modal in Profile (Plays Song + Video Trim + Nested Comments) */}
+      {/* Full Interactive Post Modal in Profile */}
       {selectedPost && (
         <div
           onClick={() => setSelectedPostId(null)}
@@ -919,7 +973,6 @@ export default function ProfilePage() {
         </div>
       )}
 
-      {/* Nested Comments Modal for Profile Posts */}
       <CommentsModal
         post={commentPost}
         onClose={() => setCommentPost(null)}
