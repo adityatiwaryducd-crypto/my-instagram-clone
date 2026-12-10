@@ -1,0 +1,20 @@
+{
+    "id": "/",
+    "name": "Instagram",
+    "short_name": "Instagram",
+    "description": "Share photos, reels, stories and chat in real time.",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "orientation": "portrait",
+    "background_color": "#07080c",
+    "theme_color": "#07080c",
+    "icons": [
+      {
+        "src": "/icon.svg",
+        "sizes": "192x192 512x512",
+        "type": "image/svg+xml",
+        "purpose": "any maskable"
+      }
+    ]
+  }
