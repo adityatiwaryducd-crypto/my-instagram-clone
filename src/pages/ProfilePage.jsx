@@ -8,12 +8,17 @@ import {
   Clock,
   Film,
   Grid,
+  Heart,
   Loader2,
   MessageCircle,
   Music2,
+  Play,
   Search,
   Settings,
+  Trash2,
   UserPlus,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -28,9 +33,11 @@ export default function ProfilePage() {
   const { user, profile: myProfile, refreshProfile } = useAuth();
   const avatarInputRef = useRef(null);
   const swipeStartXRef = useRef(null);
+  const reelSongAudioRef = useRef(null);
 
   const [targetProfile, setTargetProfile] = useState(null);
   const [posts, setPosts] = useState([]);
+  const [userReels, setUserReels] = useState([]);
   const [savedPosts, setSavedPosts] = useState([]);
   const [hasActiveStory, setHasActiveStory] = useState(false);
 
@@ -39,16 +46,23 @@ export default function ProfilePage() {
   const [myOutgoingMap, setMyOutgoingMap] = useState(new Map());
   const [suggestedUsers, setSuggestedUsers] = useState([]);
 
-  const [activeTab, setActiveTab] = useState('posts');
+  const [activeTab, setActiveTab] = useState('posts'); // 'posts' | 'reels' | 'saved'
   const [loading, setLoading] = useState(true);
   const [editOpen, setEditOpen] = useState(false);
   const [fullNameInput, setFullNameInput] = useState('');
   const [bioInput, setBioInput] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
 
+  // Post Detail Modal & Comments
   const [selectedPostId, setSelectedPostId] = useState(null);
   const [commentPost, setCommentPost] = useState(null);
 
+  // Reel Detail Modal & Comments
+  const [selectedReelId, setSelectedReelId] = useState(null);
+  const [commentReel, setCommentReel] = useState(null);
+  const [reelMuted, setReelMuted] = useState(false);
+
+  // Full Fixed Followers / Following View (2 Tabs Only)
   const [followSheetTab, setFollowSheetTab] = useState(null);
   const [followSearch, setFollowSearch] = useState('');
 
@@ -83,9 +97,9 @@ export default function ProfilePage() {
 
       const cutoffIso = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
 
-      // Fetch follows rows plainly (without fragile FK join names)
       const [
         postsRes,
+        reelsRes,
         followersRes,
         followingRes,
         storiesRes,
@@ -120,6 +134,31 @@ export default function ProfilePage() {
           .eq('user_id', currentProf.id)
           .order('created_at', { ascending: false }),
         supabase
+          .from('reels')
+          .select(
+            `
+            id,
+            user_id,
+            video_url,
+            caption,
+            audio_name,
+            song_title,
+            song_artist,
+            song_url,
+            song_cover,
+            audio_start,
+            audio_end,
+            video_start,
+            video_end,
+            created_at,
+            profiles:user_id (id, username, full_name, avatar_url),
+            reel_likes (user_id),
+            reel_comments (count)
+          `
+          )
+          .eq('user_id', currentProf.id)
+          .order('created_at', { ascending: false }),
+        supabase
           .from('follows')
           .select('id, follower_id, following_id, status, created_at')
           .eq('following_id', currentProf.id),
@@ -149,7 +188,6 @@ export default function ProfilePage() {
       const rawFollowers = followersRes.data || [];
       const rawFollowing = followingRes.data || [];
 
-      // Fetch profile details for all followers & following IDs
       const relatedIds = Array.from(
         new Set([
           ...rawFollowers.map((r) => r.follower_id),
@@ -187,6 +225,7 @@ export default function ProfilePage() {
       );
 
       setPosts(postsRes.data || []);
+      setUserReels(reelsRes.data || []);
       setHasActiveStory((storiesRes.data || []).length > 0);
       setSuggestedUsers(otherProfilesRes.data || []);
 
@@ -241,6 +280,60 @@ export default function ProfilePage() {
     loadProfileData();
   }, [loadProfileData]);
 
+  // Real-time listener on follows so Followers / Following numbers auto-update immediately
+  useEffect(() => {
+    if (!targetProfile?.id) return;
+    const channel = supabase
+      .channel(`profile-follows-${targetProfile.id}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'follows' },
+        (payload) => {
+          const row = payload.new || payload.old;
+          if (
+            row?.follower_id === targetProfile.id ||
+            row?.following_id === targetProfile.id
+          ) {
+            loadProfileData();
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [targetProfile?.id, loadProfileData]);
+
+  // Play attached song when a Reel modal is opened inside Profile
+  const selectedReel = userReels.find((r) => r.id === selectedReelId) || null;
+  useEffect(() => {
+    if (reelSongAudioRef.current) {
+      reelSongAudioRef.current.pause();
+    }
+    if (!selectedReel?.song_url) return;
+
+    if (!reelSongAudioRef.current) reelSongAudioRef.current = new Audio();
+    const aud = reelSongAudioRef.current;
+    const startAt = Number(selectedReel.audio_start) || 0;
+    const endAt = Number(selectedReel.audio_end) || 30;
+    aud.src = selectedReel.song_url;
+    aud.muted = reelMuted;
+    aud.currentTime = startAt;
+    aud.ontimeupdate = () => {
+      if (aud.currentTime >= endAt) aud.currentTime = startAt;
+    };
+    aud.play().catch(() => {});
+
+    return () => {
+      if (reelSongAudioRef.current) reelSongAudioRef.current.pause();
+    };
+  }, [selectedReel]);
+
+  useEffect(() => {
+    if (reelSongAudioRef.current) reelSongAudioRef.current.muted = reelMuted;
+  }, [reelMuted]);
+
   const handleAvatarUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file || !user) return;
@@ -282,7 +375,11 @@ export default function ProfilePage() {
     }
   };
 
-  const handleToggleFollowUser = async (targetUserId, targetUsername = 'user', targetUserObj = null) => {
+  const handleToggleFollowUser = async (
+    targetUserId,
+    targetUsername = 'user',
+    targetUserObj = null
+  ) => {
     if (!user || !targetUserId || targetUserId === user.id) return;
     const currentStatus = myOutgoingMap.get(targetUserId);
 
@@ -301,13 +398,14 @@ export default function ProfilePage() {
         .from('follows')
         .delete()
         .match({ follower_id: user.id, following_id: targetUserId });
-      toast(currentStatus === 'pending' ? 'Request cancelled' : `Unfollowed @${targetUsername}`);
+      toast(
+        currentStatus === 'pending' ? 'Request cancelled' : `Unfollowed @${targetUsername}`
+      );
     } else {
       const next = new Map(myOutgoingMap);
       next.set(targetUserId, 'pending');
       setMyOutgoingMap(next);
 
-      // Clean delete + insert (works even without composite unique index)
       await supabase
         .from('follows')
         .delete()
@@ -338,10 +436,7 @@ export default function ProfilePage() {
               : [{ ...data, profiles: personProf }, ...prev]
           );
         } else if (targetProfile?.id === targetUserId) {
-          setFollowersList((prev) => [
-            ...prev,
-            { ...data, profiles: myProfile },
-          ]);
+          setFollowersList((prev) => [...prev, { ...data, profiles: myProfile }]);
         }
         toast.success(`Follow request sent to @${targetUsername}!`);
       }
@@ -358,6 +453,7 @@ export default function ProfilePage() {
     toast.success('Follower removed');
   };
 
+  // Post interactions inside Profile Post Modal
   const handleToggleLikePost = async (postId, currentlyLiked) => {
     if (!user) return;
     const updateList = (list) =>
@@ -415,6 +511,41 @@ export default function ProfilePage() {
     setSavedPosts(updateList);
   };
 
+  // Reel interactions inside Profile Reel Modal
+  const handleToggleLikeReel = async (reelId, currentlyLiked) => {
+    if (!user) return;
+    setUserReels((prev) =>
+      prev.map((r) => {
+        if (r.id !== reelId) return r;
+        const nextLikes = currentlyLiked
+          ? (r.reel_likes || []).filter((l) => l.user_id !== user.id)
+          : [...(r.reel_likes || []), { user_id: user.id }];
+        return { ...r, reel_likes: nextLikes };
+      })
+    );
+
+    if (currentlyLiked) {
+      await supabase.from('reel_likes').delete().match({ reel_id: reelId, user_id: user.id });
+    } else {
+      await supabase.from('reel_likes').insert({ reel_id: reelId, user_id: user.id });
+    }
+  };
+
+  const handleDeleteReel = async (reelId) => {
+    setUserReels((prev) => prev.filter((r) => r.id !== reelId));
+    setSelectedReelId(null);
+    await supabase.from('reels').delete().eq('id', reelId);
+    toast.success('Reel deleted');
+  };
+
+  const handleReelCommentCountChange = (reelId, nextCount) => {
+    setUserReels((prev) =>
+      prev.map((r) =>
+        r.id === reelId ? { ...r, reel_comments: [{ count: nextCount }] } : r
+      )
+    );
+  };
+
   if (loading) {
     return (
       <div className="py-24 flex justify-center">
@@ -460,6 +591,7 @@ export default function ProfilePage() {
 
   return (
     <div className="w-full max-w-2xl mx-auto px-4 pt-5 sm:pt-8">
+      {/* Top Profile Header */}
       <div className="flex items-start gap-5 sm:gap-10 pb-6 border-b border-ig-borderLight dark:border-white/10">
         <div className="relative shrink-0">
           <div
@@ -599,8 +731,8 @@ export default function ProfilePage() {
         </div>
       </div>
 
-      {/* Posts / Saved Tabs */}
-      <div className="flex justify-center gap-12 border-b border-ig-borderLight dark:border-white/10">
+      {/* Profile Tabs: POSTS | REELS | SAVED */}
+      <div className="flex justify-center gap-10 sm:gap-12 border-b border-ig-borderLight dark:border-white/10">
         <button
           type="button"
           onClick={() => setActiveTab('posts')}
@@ -611,6 +743,18 @@ export default function ProfilePage() {
           }`}
         >
           <Grid className="w-4 h-4" /> Posts
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('reels')}
+          className={`ig-tap py-3 flex items-center gap-1.5 text-xs font-semibold tracking-wider uppercase border-t-2 -mt-px ${
+            activeTab === 'reels'
+              ? 'border-black dark:border-white text-black dark:text-white'
+              : 'border-transparent text-ig-mutedDark'
+          }`}
+        >
+          <Film className="w-4 h-4" /> Reels
         </button>
 
         {isOwnProfile && (
@@ -628,8 +772,42 @@ export default function ProfilePage() {
         )}
       </div>
 
-      {/* Posts Grid */}
-      {displayedPosts.length === 0 ? (
+      {/* Tab Content: REELS 9:16 Grid OR POSTS / SAVED Square Grid */}
+      {activeTab === 'reels' ? (
+        userReels.length === 0 ? (
+          <div className="py-16 text-center space-y-2">
+            <Film className="w-8 h-8 mx-auto text-ig-mutedDark" />
+            <p className="text-xs text-ig-mutedDark">No reels uploaded yet.</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 gap-1.5 sm:gap-2 pt-2">
+            {userReels.map((r) => {
+              const likeCount = (r.reel_likes || []).length;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setSelectedReelId(r.id)}
+                  className="ig-tap relative aspect-[9/16] bg-black overflow-hidden rounded-xl group border border-white/10"
+                >
+                  <video
+                    src={r.video_url}
+                    muted
+                    playsInline
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20" />
+                  <Play className="w-4 h-4 text-white fill-white absolute top-2 right-2 drop-shadow" />
+                  <div className="absolute bottom-2 left-2 right-2 flex items-center gap-1 text-white text-[11px] font-semibold">
+                    <Heart className="w-3.5 h-3.5 fill-white" />
+                    <span>{likeCount}</span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )
+      ) : displayedPosts.length === 0 ? (
         <div className="py-16 text-center text-xs text-ig-mutedDark">
           {activeTab === 'saved' ? 'No saved posts yet.' : 'No posts shared yet.'}
         </div>
@@ -973,10 +1151,142 @@ export default function ProfilePage() {
         </div>
       )}
 
+      {/* Full Interactive Reel Modal in Profile */}
+      {selectedReel && (
+        <div
+          onClick={() => setSelectedReelId(null)}
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-[400px] h-[84vh] rounded-3xl overflow-hidden bg-black border border-white/15 flex flex-col justify-between shadow-2xl"
+          >
+            <div className="absolute top-0 inset-x-0 z-20 p-3.5 bg-gradient-to-b from-black/80 to-transparent flex items-center justify-between text-white">
+              <span className="text-xs font-bold">@{targetProfile.username}</span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReelMuted((m) => !m)}
+                  className="ig-tap p-1.5 rounded-full bg-black/55"
+                >
+                  {reelMuted ? (
+                    <VolumeX className="w-4 h-4" />
+                  ) : (
+                    <Volume2 className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedReelId(null)}
+                  className="ig-tap p-1.5 rounded-full bg-black/55"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            <video
+              src={selectedReel.video_url}
+              autoPlay
+              loop
+              muted={Boolean(selectedReel.song_url) || reelMuted}
+              playsInline
+              onLoadedMetadata={(e) => {
+                if (selectedReel.video_start) {
+                  e.currentTarget.currentTime = Number(selectedReel.video_start);
+                }
+              }}
+              onTimeUpdate={(e) => {
+                const end = Number(selectedReel.video_end);
+                const start = Number(selectedReel.video_start) || 0;
+                if (end > 0 && e.currentTarget.currentTime >= end) {
+                  e.currentTarget.currentTime = start;
+                }
+              }}
+              className="w-full h-full object-contain"
+            />
+
+            {/* Right Action Icons on Profile Reel */}
+            <div className="absolute right-3 bottom-20 z-20 flex flex-col items-center gap-4 text-white">
+              {(() => {
+                const isReelLiked = (selectedReel.reel_likes || []).some(
+                  (l) => l.user_id === user?.id
+                );
+                const rLikeCount = (selectedReel.reel_likes || []).length;
+                const rCommentCount = selectedReel.reel_comments?.[0]?.count ?? 0;
+
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleLikeReel(selectedReel.id, isReelLiked)}
+                      className="ig-tap flex flex-col items-center gap-1"
+                    >
+                      <Heart
+                        className={`w-7 h-7 ${
+                          isReelLiked ? 'text-ig-red fill-ig-red' : ''
+                        }`}
+                      />
+                      <span className="text-xs font-semibold">{rLikeCount}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setCommentReel(selectedReel)}
+                      className="ig-tap flex flex-col items-center gap-1"
+                    >
+                      <MessageCircle className="w-7 h-7" />
+                      <span className="text-xs font-semibold">{rCommentCount}</span>
+                    </button>
+
+                    {selectedReel.user_id === user?.id && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteReel(selectedReel.id)}
+                        className="ig-tap p-2 rounded-full bg-black/55 text-ig-red"
+                      >
+                        <Trash2 className="w-5 h-5" />
+                      </button>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className="absolute bottom-0 inset-x-0 z-10 p-4 pr-16 bg-gradient-to-t from-black/85 to-transparent text-white space-y-1.5">
+              {selectedReel.caption && (
+                <p className="text-xs line-clamp-2">{selectedReel.caption}</p>
+              )}
+              {(selectedReel.song_title || selectedReel.audio_name) && (
+                <p className="text-[11px] text-white/80 flex items-center gap-1.5 truncate">
+                  <Music2 className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">
+                    {selectedReel.song_title
+                      ? `${selectedReel.song_title} • ${selectedReel.song_artist}`
+                      : selectedReel.audio_name}
+                  </span>
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Nested Comments Modal for Profile Posts & Profile Reels */}
       <CommentsModal
         post={commentPost}
-        onClose={() => setCommentPost(null)}
-        onCommentCountChange={handleCommentCountChange}
+        reel={commentReel}
+        onClose={() => {
+          setCommentPost(null);
+          setCommentReel(null);
+        }}
+        onCommentCountChange={(targetId, nextCount) => {
+          if (commentReel) {
+            handleReelCommentCountChange(targetId, nextCount);
+          } else {
+            handleCommentCountChange(targetId, nextCount);
+          }
+        }}
       />
     </div>
   );
