@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
+  BellRing,
   Compass,
   Film,
   Heart,
@@ -11,11 +12,40 @@ import {
   PlusSquare,
   Sun,
 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { supabase } from '../lib/supabase';
 import Avatar from './Avatar';
 import CreatePostModal from './CreatePostModal';
+
+async function triggerDeviceNotification(title, body, url = '/direct') {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && reg.showNotification) {
+        await reg.showNotification(title, {
+          body,
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
+          vibrate: [200, 100, 200],
+          tag: `ig-${Date.now()}`,
+          data: { url },
+        });
+        return;
+      }
+    }
+    new Notification(title, {
+      body,
+      icon: '/icon-192.png',
+    });
+  } catch {
+    // Ignore if OS battery saver restricts background alert
+  }
+}
 
 export default function AppLayout() {
   const { user, profile, signOut } = useAuth();
@@ -25,8 +55,41 @@ export default function AppLayout() {
   const [createOpen, setCreateOpen] = useState(false);
   const [latestCreatedPost, setLatestCreatedPost] = useState(null);
   const [hasUnreadNotif, setHasUnreadNotif] = useState(false);
+  const [notifPermission, setNotifPermission] = useState(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission
+      : 'granted'
+  );
 
-  // Heartbeat: Update current user's online presence & last_seen timestamp
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return;
+    setNotifPermission(Notification.permission);
+    if (Notification.permission === 'default') {
+      Notification.requestPermission()
+        .then((perm) => setNotifPermission(perm))
+        .catch(() => {});
+    }
+  }, []);
+
+  const handleEnableNotifications = async () => {
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      toast.error('Notifications not supported on this device.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    setNotifPermission(perm);
+    if (perm === 'granted') {
+      toast.success('Mobile notifications enabled!');
+      triggerDeviceNotification(
+        'Instagram',
+        'Notifications are now active on your phone! 🔔',
+        '/direct'
+      );
+    } else {
+      toast.error('Please allow Notifications from Phone Settings → Apps → Instagram');
+    }
+  };
+
   useEffect(() => {
     if (!user?.id) return;
 
@@ -149,7 +212,7 @@ export default function AppLayout() {
       }
       setHasUnreadNotif(foundNew);
     } catch {
-      // ignore transient network errors
+      // ignore transient errors
     }
   }, [user?.id, location.pathname]);
 
@@ -159,23 +222,71 @@ export default function AppLayout() {
 
   useEffect(() => {
     if (!user?.id) return;
+
+    const fetchSenderUsername = async (senderId) => {
+      if (!senderId) return 'Someone';
+      const { data } = await supabase
+        .from('profiles')
+        .select('username')
+        .eq('id', senderId)
+        .single();
+      return data?.username || 'Someone';
+    };
+
     const channel = supabase
-      .channel(`notif-dot-${user.id}`)
+      .channel(`global-mobile-alerts-${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'messages' },
+        async (payload) => {
+          const msg = payload.new;
+          if (msg?.receiver_id === user.id && msg?.sender_id !== user.id) {
+            const senderName = await fetchSenderUsername(msg.sender_id);
+            const previewText = msg.shared_reel_url
+              ? 'Sent you a reel 🎬'
+              : msg.media_url
+              ? 'Sent you a photo/video 📷'
+              : msg.content || 'Sent you a message';
+
+            triggerDeviceNotification(
+              `@${senderName}`,
+              previewText,
+              `/direct?user=${senderName}`
+            );
+          }
+        }
+      )
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'follows' },
-        (payload) => {
-          if (payload.new?.following_id === user.id && location.pathname !== '/notifications') {
-            setHasUnreadNotif(true);
+        async (payload) => {
+          if (payload.new?.following_id === user.id) {
+            if (location.pathname !== '/notifications') {
+              setHasUnreadNotif(true);
+            }
+            const senderName = await fetchSenderUsername(payload.new.follower_id);
+            triggerDeviceNotification(
+              'New Follow Request',
+              `@${senderName} requested to follow you.`,
+              '/notifications'
+            );
           }
         }
       )
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'note_replies' },
-        (payload) => {
-          if (payload.new?.note_owner_id === user.id && location.pathname !== '/notifications') {
-            setHasUnreadNotif(true);
+        async (payload) => {
+          if (payload.new?.note_owner_id === user.id && payload.new?.sender_id !== user.id) {
+            if (location.pathname !== '/notifications') {
+              setHasUnreadNotif(true);
+            }
+            const senderName = await fetchSenderUsername(payload.new.sender_id);
+            triggerDeviceNotification(
+              `@${senderName} replied to your note`,
+              payload.new.content || 'Replied to your note',
+              '/direct'
+            );
           }
         }
       )
@@ -263,6 +374,17 @@ export default function AppLayout() {
         </div>
 
         <div className="space-y-1.5 pt-4 border-t border-ig-borderLight dark:border-white/10">
+          {notifPermission !== 'granted' && (
+            <button
+              type="button"
+              onClick={handleEnableNotifications}
+              className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-ig-blue hover:bg-ig-blue/10"
+            >
+              <BellRing className="w-5 h-5" />
+              <span>Enable Alerts</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={toggleTheme}
@@ -293,7 +415,18 @@ export default function AppLayout() {
           Instagram
         </Link>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
+          {notifPermission !== 'granted' && (
+            <button
+              type="button"
+              onClick={handleEnableNotifications}
+              title="Allow Push Notifications"
+              className="ig-tap p-2 rounded-full bg-ig-blue/15 text-ig-blue animate-pulse"
+            >
+              <BellRing className="w-5 h-5" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={toggleTheme}

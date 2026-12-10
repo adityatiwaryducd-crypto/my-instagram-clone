@@ -34,6 +34,16 @@ function formatLastSeen(lastSeenStr, fallbackUsername) {
   return `@${fallbackUsername}`;
 }
 
+function formatMessageSeenTime(seenAtStr, createdAtStr) {
+  const refStr = seenAtStr || createdAtStr;
+  if (!refStr) return 'Seen just now';
+  const diffSec = Math.max(0, Math.floor((Date.now() - new Date(refStr).getTime()) / 1000));
+  if (diffSec < 60) return 'Seen just now';
+  if (diffSec < 3600) return `Seen ${Math.floor(diffSec / 60)}m ago`;
+  if (diffSec < 86400) return `Seen ${Math.floor(diffSec / 3600)}h ago`;
+  return `Seen ${Math.floor(diffSec / 86400)}d ago`;
+}
+
 export default function DirectMessagesPage() {
   const { user, profile } = useAuth();
   const [searchParams] = useSearchParams();
@@ -51,6 +61,7 @@ export default function DirectMessagesPage() {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [, setTimeTick] = useState(0);
 
   // Real-time Online, Typing & Last Seen states
   const [onlineUserIds, setOnlineUserIds] = useState(new Set());
@@ -60,6 +71,12 @@ export default function DirectMessagesPage() {
   const [replyingTo, setReplyingTo] = useState(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState(null);
   const [playingSharedReel, setPlayingSharedReel] = useState(null);
+
+  // Refresh relative "Seen Xm ago" & "Active Xm ago" labels every 30 seconds
+  useEffect(() => {
+    const t = setInterval(() => setTimeTick((n) => n + 1), 30000);
+    return () => clearInterval(t);
+  }, []);
 
   const loadUsers = useCallback(async () => {
     if (!user?.id) return;
@@ -88,7 +105,7 @@ export default function DirectMessagesPage() {
     loadUsers();
   }, [loadUsers]);
 
-  // Global Presence Channel: Track who is currently Online in the app
+  // Global Presence Channel
   useEffect(() => {
     if (!user?.id) return;
     const presenceChannel = supabase.channel('ig-global-presence', {
@@ -114,7 +131,7 @@ export default function DirectMessagesPage() {
     };
   }, [user?.id]);
 
-  // Refresh active partner's last_seen when they go offline
+  // Refresh active partner's last_seen
   useEffect(() => {
     if (!activePartner?.id) return;
     setPartnerLastSeen(activePartner.last_seen || null);
@@ -133,7 +150,7 @@ export default function DirectMessagesPage() {
     return () => clearInterval(timer);
   }, [activePartner?.id]);
 
-  // 1-on-1 Typing Broadcast Channel between current user & activePartner
+  // 1-on-1 Typing Broadcast Channel
   useEffect(() => {
     setPartnerTyping(false);
     if (!user?.id || !activePartner?.id) {
@@ -198,15 +215,20 @@ export default function DirectMessagesPage() {
       .limit(120);
 
     if (!error && data) {
-      setMessages(data);
-
+      const nowIso = new Date().toISOString();
       const unreadIds = data
         .filter((m) => m.sender_id === activePartner.id && !m.is_seen)
         .map((m) => m.id);
+
+      const hydrated = data.map((m) =>
+        unreadIds.includes(m.id) ? { ...m, is_seen: true, seen_at: nowIso } : m
+      );
+      setMessages(hydrated);
+
       if (unreadIds.length > 0) {
         supabase
           .from('messages')
-          .update({ is_seen: true })
+          .update({ is_seen: true, seen_at: nowIso })
           .in('id', unreadIds)
           .then(() => {});
       }
@@ -239,14 +261,18 @@ export default function DirectMessagesPage() {
               (msg.sender_id === activePartner.id && msg.receiver_id === user.id));
 
           if (isCurrentChat) {
-            if (msg.sender_id === activePartner.id) {
+            const nowIso = new Date().toISOString();
+            const isIncoming = msg.sender_id === activePartner.id;
+            if (isIncoming) {
               setPartnerTyping(false);
             }
-            setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-            if (msg.sender_id === activePartner.id) {
+            const nextMsg = isIncoming ? { ...msg, is_seen: true, seen_at: nowIso } : msg;
+            setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, nextMsg]));
+
+            if (isIncoming) {
               supabase
                 .from('messages')
-                .update({ is_seen: true })
+                .update({ is_seen: true, seen_at: nowIso })
                 .eq('id', msg.id)
                 .then(() => {});
             }
@@ -293,6 +319,7 @@ export default function DirectMessagesPage() {
       reply_to_text: currentReply?.text || null,
       reply_to_sender: currentReply?.senderName || null,
       is_seen: false,
+      seen_at: null,
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimistic]);
@@ -381,15 +408,15 @@ export default function DirectMessagesPage() {
     );
   });
 
-  const mySentMessages = messages.filter((m) => m.sender_id === user?.id);
-  const lastMyMessage = mySentMessages[mySentMessages.length - 1];
-
   // Determine Active Partner's Live Status
   const isPartnerOnline = Boolean(
     activePartner &&
       (onlineUserIds.has(activePartner.id) ||
         (partnerLastSeen && Date.now() - new Date(partnerLastSeen).getTime() < 45000))
   );
+
+  // Latest message in the thread (used to show "Seen just now" / "Seen 2m ago" right below the read message)
+  const lastMessageInThread = messages[messages.length - 1];
 
   return (
     <div className="w-full max-w-4xl mx-auto h-[calc(100dvh-7rem)] md:h-[calc(100dvh-2rem)] md:my-4 border-0 sm:border border-ig-borderLight dark:border-white/15 sm:rounded-3xl overflow-hidden flex bg-white dark:bg-[#07080c] shadow-2xl">
@@ -488,7 +515,7 @@ export default function DirectMessagesPage() {
           </div>
         ) : (
           <>
-            {/* Fixed Top Chat Header with Green Online Dot + Online / Typing... / Active Xm ago */}
+            {/* Fixed Top Chat Header */}
             <div className="h-14 px-3.5 border-b border-ig-borderLight dark:border-white/10 ig-glass flex items-center gap-3 shrink-0">
               <button
                 type="button"
@@ -498,7 +525,6 @@ export default function DirectMessagesPage() {
                 <ArrowLeft className="w-5 h-5" />
               </button>
 
-              {/* Profile Avatar with Green Online Dot on corner */}
               <div className="relative shrink-0">
                 <Avatar
                   src={activePartner.avatar_url}
@@ -519,7 +545,6 @@ export default function DirectMessagesPage() {
                   {activePartner.full_name || activePartner.username}
                 </p>
 
-                {/* Status line below Name: Typing... -> Online -> Active Xm ago */}
                 {partnerTyping ? (
                   <p className="text-[11px] font-semibold text-emerald-400 animate-pulse truncate">
                     Typing...
@@ -561,7 +586,7 @@ export default function DirectMessagesPage() {
                     (!hasSharedReel || m.content !== defaultReelLabel) &&
                     (!hasMedia || (m.content !== 'Sent a photo' && m.content !== 'Sent a video'));
 
-                  const isLastMyMsg = lastMyMessage?.id === m.id;
+                  const isLatestMsg = lastMessageInThread?.id === m.id;
 
                   return (
                     <div
@@ -742,8 +767,15 @@ export default function DirectMessagesPage() {
                         </button>
                       )}
 
-                      {isLastMyMsg && m.is_seen && (
-                        <span className="text-[10px] text-ig-mutedDark pr-1">Seen</span>
+                      {/* Live Seen indicator right below the read message ("Seen just now" / "Seen 2m ago") */}
+                      {isLatestMsg && m.is_seen && (
+                        <span
+                          className={`text-[10px] text-ig-mutedDark ${
+                            isMine ? 'pr-1' : 'pl-1'
+                          }`}
+                        >
+                          {formatMessageSeenTime(m.seen_at, m.created_at)}
+                        </span>
                       )}
                     </div>
                   );
