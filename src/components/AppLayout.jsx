@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Link, NavLink, Outlet } from 'react-router-dom';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   Compass,
   Film,
@@ -13,137 +13,299 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { supabase } from '../lib/supabase';
 import Avatar from './Avatar';
 import CreatePostModal from './CreatePostModal';
 
 export default function AppLayout() {
-  const { profile, signOut } = useAuth();
+  const { user, profile, signOut } = useAuth();
   const { isDark, toggleTheme } = useTheme();
+  const location = useLocation();
+
   const [createOpen, setCreateOpen] = useState(false);
   const [latestCreatedPost, setLatestCreatedPost] = useState(null);
+  const [hasUnreadNotif, setHasUnreadNotif] = useState(false);
 
-  const navItems = [
-    { to: '/', label: 'Home', icon: Home },
-    { to: '/explore', label: 'Explore', icon: Compass },
-    { to: '/reels', label: 'Reels', icon: Film },
-    { to: '/direct', label: 'Messages', icon: MessageCircle },
-    { to: '/notifications', label: 'Notifications', icon: Heart },
-  ];
+  const checkUnreadNotifications = useCallback(async () => {
+    if (!user?.id) return;
+
+    if (location.pathname === '/notifications') {
+      localStorage.setItem('ig_notif_seen_at', new Date().toISOString());
+      setHasUnreadNotif(false);
+      return;
+    }
+
+    const lastSeenStr = localStorage.getItem('ig_notif_seen_at') || '1970-01-01T00:00:00.000Z';
+    const lastSeenTime = new Date(lastSeenStr).getTime();
+
+    try {
+      const [{ data: myPosts }, { data: myStories }, { data: myNotes }, { data: myReels }] =
+        await Promise.all([
+          supabase.from('posts').select('id').eq('user_id', user.id),
+          supabase.from('stories').select('id').eq('user_id', user.id),
+          supabase.from('notes').select('id').eq('user_id', user.id),
+          supabase.from('reels').select('id').eq('user_id', user.id),
+        ]);
+
+      const postIds = (myPosts || []).map((p) => p.id);
+      const storyIds = (myStories || []).map((s) => s.id);
+      const noteIds = (myNotes || []).map((n) => n.id);
+      const reelIds = (myReels || []).map((r) => r.id);
+
+      const checks = await Promise.allSettled([
+        supabase
+          .from('follows')
+          .select('created_at')
+          .eq('following_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(1),
+        supabase
+          .from('note_replies')
+          .select('created_at')
+          .eq('note_owner_id', user.id)
+          .neq('sender_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(1),
+        postIds.length
+          ? supabase
+              .from('likes')
+              .select('created_at')
+              .in('post_id', postIds)
+              .neq('user_id', user.id)
+              .order('created_at', { ascending: false })
+              .limit(1)
+          : Promise.resolve({ data: [] }),
+        postIds.length
+          ? supabase
+              .from('comments')
+              .select('created_at')
+              .in('post_id', postIds)
+              .neq('user_id', user.id)
+              .order('created_at', { ascending: false })
+              .limit(1)
+          : Promise.resolve({ data: [] }),
+        reelIds.length
+          ? supabase
+              .from('reel_likes')
+              .select('created_at')
+              .in('reel_id', reelIds)
+              .neq('user_id', user.id)
+              .order('created_at', { ascending: false })
+              .limit(1)
+          : Promise.resolve({ data: [] }),
+        storyIds.length
+          ? supabase
+              .from('story_likes')
+              .select('created_at')
+              .in('story_id', storyIds)
+              .neq('user_id', user.id)
+              .order('created_at', { ascending: false })
+              .limit(1)
+          : Promise.resolve({ data: [] }),
+        noteIds.length
+          ? supabase
+              .from('note_likes')
+              .select('created_at')
+              .in('note_id', noteIds)
+              .neq('user_id', user.id)
+              .order('created_at', { ascending: false })
+              .limit(1)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      let foundNew = false;
+      for (const res of checks) {
+        if (res.status === 'fulfilled' && res.value?.data?.[0]?.created_at) {
+          const t = new Date(res.value.data[0].created_at).getTime();
+          if (t > lastSeenTime) {
+            foundNew = true;
+            break;
+          }
+        }
+      }
+      setHasUnreadNotif(foundNew);
+    } catch {
+      // ignore transient network errors
+    }
+  }, [user?.id, location.pathname]);
+
+  useEffect(() => {
+    checkUnreadNotifications();
+  }, [checkUnreadNotifications]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    const channel = supabase
+      .channel(`notif-dot-${user.id}`)
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'follows' },
+        (payload) => {
+          if (payload.new?.following_id === user.id && location.pathname !== '/notifications') {
+            setHasUnreadNotif(true);
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'note_replies' },
+        (payload) => {
+          if (payload.new?.note_owner_id === user.id && location.pathname !== '/notifications') {
+            setHasUnreadNotif(true);
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'likes' },
+        () => checkUnreadNotifications()
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'comments' },
+        () => checkUnreadNotifications()
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [user?.id, location.pathname, checkUnreadNotifications]);
+
+  const navLinkClass = ({ isActive }) =>
+    `ig-tap flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm transition-all ${
+      isActive
+        ? 'font-bold bg-neutral-100 dark:bg-white/10 text-black dark:text-white shadow-xs'
+        : 'font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/70 dark:hover:bg-white/5'
+    }`;
 
   return (
-    <div className="min-h-screen bg-white dark:bg-black text-black dark:text-white flex flex-col md:flex-row">
+    <div className="min-h-screen w-full max-w-[100vw] overflow-x-hidden bg-white dark:bg-[#07080c] text-black dark:text-slate-100">
       {/* Desktop Left Sidebar */}
-      <aside className="hidden md:flex md:w-20 xl:w-60 shrink-0 border-r border-ig-borderLight dark:border-ig-borderDark sticky top-0 h-screen flex-col justify-between px-3 py-6">
+      <aside className="hidden md:flex fixed left-0 top-0 bottom-0 w-64 border-r border-ig-borderLight dark:border-white/10 ig-glass px-4 py-6 flex-col justify-between z-30">
         <div className="space-y-6">
-          <Link to="/" className="block px-3">
-            <span className="hidden xl:inline font-logo text-3xl leading-none">
-              Instagram
-            </span>
-            <span className="xl:hidden font-logo text-2xl leading-none">
-              IG
-            </span>
+          <Link
+            to="/"
+            className="block px-3 text-2xl font-bold tracking-tight italic bg-gradient-to-r from-pink-500 via-purple-500 to-indigo-400 bg-clip-text text-transparent"
+          >
+            Instagram
           </Link>
 
-          <nav className="space-y-1">
-            {navItems.map(({ to, label, icon: Icon }) => (
-              <NavLink
-                key={to}
-                to={to}
-                end={to === '/'}
-                className={({ isActive }) =>
-                  `flex items-center gap-4 px-3 py-3 rounded-xl transition-colors hover:bg-neutral-100 dark:hover:bg-neutral-900 ${
-                    isActive ? 'font-bold' : 'font-normal'
-                  }`
-                }
-              >
-                <Icon className="w-6 h-6 shrink-0" />
-                <span className="hidden xl:inline text-sm">{label}</span>
-              </NavLink>
-            ))}
+          <nav className="space-y-1.5">
+            <NavLink to="/" end className={navLinkClass}>
+              <Home className="w-6 h-6" />
+              <span>Home</span>
+            </NavLink>
+
+            <NavLink to="/explore" className={navLinkClass}>
+              <Compass className="w-6 h-6" />
+              <span>Explore</span>
+            </NavLink>
+
+            <NavLink to="/reels" className={navLinkClass}>
+              <Film className="w-6 h-6" />
+              <span>Reels</span>
+            </NavLink>
+
+            <NavLink to="/direct" className={navLinkClass}>
+              <MessageCircle className="w-6 h-6" />
+              <span>Messages</span>
+            </NavLink>
+
+            <NavLink to="/notifications" className={navLinkClass}>
+              <div className="relative">
+                <Heart className="w-6 h-6" />
+                {hasUnreadNotif && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-ig-red ring-2 ring-white dark:ring-[#0c0e16] animate-pulse" />
+                )}
+              </div>
+              <span>Notifications</span>
+            </NavLink>
 
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="w-full flex items-center gap-4 px-3 py-3 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-colors"
+              className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/70 dark:hover:bg-white/5"
             >
-              <PlusSquare className="w-6 h-6 shrink-0" />
-              <span className="hidden xl:inline text-sm">Create</span>
+              <PlusSquare className="w-6 h-6 text-ig-blue" />
+              <span>Create</span>
             </button>
 
-            <NavLink
-              to="/profile"
-              className={({ isActive }) =>
-                `flex items-center gap-4 px-3 py-3 rounded-xl transition-colors hover:bg-neutral-100 dark:hover:bg-neutral-900 ${
-                  isActive ? 'font-bold' : 'font-normal'
-                }`
-              }
-            >
-              <Avatar
-                src={profile?.avatar_url}
-                username={profile?.username}
-                size="xs"
-              />
-              <span className="hidden xl:inline text-sm">Profile</span>
+            <NavLink to="/profile" className={navLinkClass}>
+              <Avatar src={profile?.avatar_url} username={profile?.username} size="xs" />
+              <span>Profile</span>
             </NavLink>
           </nav>
         </div>
 
-        <div className="space-y-1">
+        <div className="space-y-1.5 pt-4 border-t border-ig-borderLight dark:border-white/10">
           <button
             type="button"
             onClick={toggleTheme}
-            className="w-full flex items-center gap-4 px-3 py-3 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-900 text-sm"
+            className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm font-medium hover:bg-neutral-100 dark:hover:bg-white/5"
           >
             {isDark ? (
-              <Sun className="w-6 h-6 text-yellow-400 shrink-0" />
+              <Sun className="w-5 h-5 text-amber-400" />
             ) : (
-              <Moon className="w-6 h-6 shrink-0" />
+              <Moon className="w-5 h-5 text-indigo-500" />
             )}
-            <span className="hidden xl:inline">
-              {isDark ? 'Light mode' : 'Dark mode'}
-            </span>
+            <span>{isDark ? 'Light mode' : 'Dark mode'}</span>
           </button>
 
           <button
             type="button"
             onClick={signOut}
-            className="w-full flex items-center gap-4 px-3 py-3 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-900 text-sm text-ig-red"
+            className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm font-medium text-ig-red hover:bg-ig-red/10"
           >
-            <LogOut className="w-6 h-6 shrink-0" />
-            <span className="hidden xl:inline">Log out</span>
+            <LogOut className="w-5 h-5" />
+            <span>Log out</span>
           </button>
         </div>
       </aside>
 
       {/* Mobile Top Header */}
-      <header className="md:hidden sticky top-0 z-30 h-14 px-4 border-b border-ig-borderLight dark:border-ig-borderDark bg-white/95 dark:bg-black/95 backdrop-blur-md flex items-center justify-between">
-        <Link to="/" className="font-logo text-3xl leading-none">
+      <header className="md:hidden sticky top-0 z-30 w-full h-14 px-4 border-b border-ig-borderLight dark:border-white/10 ig-glass flex items-center justify-between">
+        <Link to="/" className="text-2xl font-bold tracking-tight italic">
           Instagram
         </Link>
+
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={toggleTheme}
             aria-label="Toggle theme"
-            className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-900"
+            className="ig-tap p-2 rounded-full bg-neutral-100 dark:bg-white/10"
           >
             {isDark ? (
-              <Sun className="w-5 h-5 text-yellow-400" />
+              <Sun className="w-5 h-5 text-amber-400" />
             ) : (
-              <Moon className="w-5 h-5" />
+              <Moon className="w-5 h-5 text-indigo-500" />
             )}
           </button>
-          <Link to="/notifications" className="p-1.5">
+
+          <Link
+            to="/notifications"
+            aria-label="Notifications"
+            className="ig-tap relative p-2 rounded-full hover:bg-neutral-100 dark:hover:bg-white/10"
+          >
             <Heart className="w-6 h-6" />
+            {hasUnreadNotif && (
+              <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-ig-red ring-2 ring-white dark:ring-[#0c0e16] animate-pulse" />
+            )}
           </Link>
-          <Link to="/direct" className="p-1.5">
+
+          <Link
+            to="/direct"
+            aria-label="Direct messages"
+            className="ig-tap p-2 rounded-full hover:bg-neutral-100 dark:hover:bg-white/10"
+          >
             <MessageCircle className="w-6 h-6" />
           </Link>
         </div>
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 pb-16 md:pb-8">
+      <main className="w-full max-w-full md:pl-64 pb-20 md:pb-8 overflow-x-hidden">
         <Outlet
           context={{
             openCreateModal: () => setCreateOpen(true),
@@ -152,41 +314,63 @@ export default function AppLayout() {
         />
       </main>
 
-      {/* Mobile Bottom Dock */}
-      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 border-t border-ig-borderLight dark:border-ig-borderDark bg-white/95 dark:bg-black/95 backdrop-blur-md flex items-center justify-around px-2">
-        <NavLink to="/" end className="p-2">
-          {({ isActive }) => (
-            <Home className={`w-6 h-6 ${isActive ? 'stroke-[2.5]' : ''}`} />
-          )}
+      {/* Mobile Floating Glass Bottom Navigation Bar */}
+      <nav className="md:hidden fixed bottom-0 inset-x-0 z-30 w-full h-14 px-3 border-t border-ig-borderLight dark:border-white/10 ig-glass flex items-center justify-around">
+        <NavLink
+          to="/"
+          end
+          className={({ isActive }) =>
+            `ig-tap p-2.5 rounded-2xl ${
+              isActive ? 'bg-neutral-100 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+            }`
+          }
+        >
+          <Home className="w-6 h-6" />
         </NavLink>
-        <NavLink to="/explore" className="p-2">
-          {({ isActive }) => (
-            <Compass className={`w-6 h-6 ${isActive ? 'stroke-[2.5]' : ''}`} />
-          )}
+
+        <NavLink
+          to="/explore"
+          className={({ isActive }) =>
+            `ig-tap p-2.5 rounded-2xl ${
+              isActive ? 'bg-neutral-100 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+            }`
+          }
+        >
+          <Compass className="w-6 h-6" />
         </NavLink>
+
         <button
           type="button"
           onClick={() => setCreateOpen(true)}
           aria-label="Create post"
-          className="p-2"
+          className="ig-tap p-2.5 rounded-2xl text-neutral-700 dark:text-neutral-200 hover:bg-white/10"
         >
           <PlusSquare className="w-6 h-6" />
         </button>
-        <NavLink to="/reels" className="p-2">
-          {({ isActive }) => (
-            <Film className={`w-6 h-6 ${isActive ? 'stroke-[2.5]' : ''}`} />
-          )}
+
+        <NavLink
+          to="/reels"
+          className={({ isActive }) =>
+            `ig-tap p-2.5 rounded-2xl ${
+              isActive ? 'bg-neutral-100 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+            }`
+          }
+        >
+          <Film className="w-6 h-6" />
         </NavLink>
-        <NavLink to="/profile" className="p-2">
-          <Avatar
-            src={profile?.avatar_url}
-            username={profile?.username}
-            size="xs"
-          />
+
+        <NavLink
+          to="/profile"
+          className={({ isActive }) =>
+            `ig-tap p-1.5 rounded-full ${
+              isActive ? 'ring-2 ring-ig-blue' : ''
+            }`
+          }
+        >
+          <Avatar src={profile?.avatar_url} username={profile?.username} size="xs" />
         </NavLink>
       </nav>
 
-      {/* Create Post Modal */}
       <CreatePostModal
         isOpen={createOpen}
         onClose={() => setCreateOpen(false)}

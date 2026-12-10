@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Camera, Loader2, Sparkles } from 'lucide-react';
+import { Camera, Clock, Loader2, Sparkles, UserPlus } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
@@ -14,8 +14,8 @@ export default function HomeFeedPage() {
   const { openCreateModal, latestCreatedPost } = useOutletContext() || {};
 
   const [posts, setPosts] = useState([]);
-  const [suggestedUsers, setSuggestedUsers] = useState([]);
-  const [followingIds, setFollowingIds] = useState(new Set());
+  const [allOtherUsers, setAllOtherUsers] = useState([]);
+  const [followStatusMap, setFollowStatusMap] = useState(new Map());
   const [loading, setLoading] = useState(true);
   const [activeCommentPost, setActiveCommentPost] = useState(null);
 
@@ -54,21 +54,24 @@ export default function HomeFeedPage() {
           .from('profiles')
           .select('id, username, full_name, avatar_url')
           .neq('id', user?.id || '')
-          .limit(8),
+          .limit(20),
         user?.id
           ? supabase
               .from('follows')
-              .select('following_id')
+              .select('following_id, status')
               .eq('follower_id', user.id)
           : Promise.resolve({ data: [] }),
       ]);
 
       if (postsRes.error) throw postsRes.error;
       setPosts(postsRes.data || []);
-      setSuggestedUsers(usersRes.data || []);
-      setFollowingIds(
-        new Set((followsRes.data || []).map((f) => f.following_id))
-      );
+      setAllOtherUsers(usersRes.data || []);
+
+      const statusMap = new Map();
+      for (const f of followsRes.data || []) {
+        statusMap.set(f.following_id, f.status || 'accepted');
+      }
+      setFollowStatusMap(statusMap);
     } catch (err) {
       console.error('Feed load error:', err.message);
       toast.error('Could not load feed.');
@@ -102,14 +105,9 @@ export default function HomeFeedPage() {
     );
 
     if (currentlyLiked) {
-      await supabase
-        .from('likes')
-        .delete()
-        .match({ post_id: postId, user_id: user.id });
+      await supabase.from('likes').delete().match({ post_id: postId, user_id: user.id });
     } else {
-      await supabase
-        .from('likes')
-        .insert({ post_id: postId, user_id: user.id });
+      await supabase.from('likes').insert({ post_id: postId, user_id: user.id });
     }
   };
 
@@ -126,15 +124,10 @@ export default function HomeFeedPage() {
     );
 
     if (currentlySaved) {
-      await supabase
-        .from('saved_posts')
-        .delete()
-        .match({ post_id: postId, user_id: user.id });
+      await supabase.from('saved_posts').delete().match({ post_id: postId, user_id: user.id });
       toast.success('Removed from saved');
     } else {
-      await supabase
-        .from('saved_posts')
-        .insert({ post_id: postId, user_id: user.id });
+      await supabase.from('saved_posts').insert({ post_id: postId, user_id: user.id });
       toast.success('Saved');
     }
   };
@@ -153,56 +146,75 @@ export default function HomeFeedPage() {
 
   const handleCommentCountChange = (postId, nextCount) => {
     setPosts((prev) =>
-      prev.map((p) =>
-        p.id === postId ? { ...p, comments: [{ count: nextCount }] } : p
-      )
+      prev.map((p) => (p.id === postId ? { ...p, comments: [{ count: nextCount }] } : p))
     );
   };
 
-  const handleToggleFollow = async (targetId) => {
+  // Send Follow Request ('pending') or Cancel Pending Request
+  const handleFollowRequestClick = async (targetId) => {
     if (!user) return;
-    const isFollowing = followingIds.has(targetId);
-    const next = new Set(followingIds);
-    if (isFollowing) next.delete(targetId);
-    else next.add(targetId);
-    setFollowingIds(next);
+    const currentStatus = followStatusMap.get(targetId);
 
-    if (isFollowing) {
+    if (currentStatus === 'pending') {
+      const next = new Map(followStatusMap);
+      next.delete(targetId);
+      setFollowStatusMap(next);
+
       await supabase
         .from('follows')
         .delete()
         .match({ follower_id: user.id, following_id: targetId });
+      toast('Follow request cancelled', { icon: '↩️' });
+      return;
+    }
+
+    const next = new Map(followStatusMap);
+    next.set(targetId, 'pending');
+    setFollowStatusMap(next);
+
+    const { error } = await supabase
+      .from('follows')
+      .upsert(
+        { follower_id: user.id, following_id: targetId, status: 'pending' },
+        { onConflict: 'follower_id,following_id' }
+      );
+
+    if (error) {
+      const rollback = new Map(followStatusMap);
+      rollback.delete(targetId);
+      setFollowStatusMap(rollback);
+      toast.error(error.message || 'Could not send request.');
     } else {
-      await supabase
-        .from('follows')
-        .insert({
-          follower_id: user.id,
-          following_id: targetId,
-          status: 'accepted',
-        });
-      toast.success('Following!');
+      toast.success('Follow request sent!');
     }
   };
 
+  // Only show users whose request is NOT yet accepted
+  const suggestedUsers = allOtherUsers.filter(
+    (u) => followStatusMap.get(u.id) !== 'accepted'
+  );
+
   return (
-    <div className="max-w-[470px] mx-auto pt-3 sm:pt-6 px-0 sm:px-4">
+    <div className="w-full max-w-[470px] mx-auto pt-3 sm:pt-6 px-0 sm:px-4 overflow-x-hidden">
       <StoriesBar />
 
+      {/* Suggested for you (Disappears automatically once accepted!) */}
       {suggestedUsers.length > 0 && (
-        <section className="mx-3 sm:mx-0 mb-5 p-3.5 rounded-xl border border-ig-borderLight dark:border-ig-borderDark bg-neutral-50 dark:bg-ig-surface">
+        <section className="mx-3 sm:mx-0 mb-5 p-3.5 rounded-2xl border border-ig-borderLight dark:border-white/10 bg-neutral-50 dark:ig-card-glass">
           <div className="flex items-center justify-between mb-2.5">
-            <span className="text-xs font-semibold text-ig-mutedDark flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5 text-ig-blue" /> Suggested for
-              you
+            <span className="text-xs font-semibold text-ig-mutedDark flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-ig-blue" /> Suggested for you
             </span>
           </div>
           <div className="flex gap-2.5 overflow-x-auto no-scrollbar">
             {suggestedUsers.map((u) => {
-              const isFollowing = followingIds.has(u.id);
+              const status = followStatusMap.get(u.id);
+              const isRequested = status === 'pending';
+
               return (
                 <div
                   key={u.id}
-                  className="w-32 shrink-0 p-3 rounded-lg border border-ig-borderLight dark:border-ig-borderDark bg-white dark:bg-black flex flex-col items-center text-center"
+                  className="w-36 shrink-0 p-3.5 rounded-2xl border border-ig-borderLight dark:border-white/10 bg-white dark:bg-[#0b0d14] flex flex-col items-center text-center"
                 >
                   <Avatar
                     src={u.avatar_url}
@@ -210,22 +222,31 @@ export default function HomeFeedPage() {
                     size="md"
                     to={`/profile/${u.username}`}
                   />
-                  <p className="text-xs font-semibold mt-2 truncate w-full">
-                    {u.username}
-                  </p>
-                  <p className="text-[11px] text-ig-mutedDark truncate w-full mb-2.5">
+                  <p className="text-xs font-bold mt-2 truncate w-full">{u.username}</p>
+                  <p className="text-[11px] text-ig-mutedDark truncate w-full mb-3">
                     {u.full_name || 'Instagram user'}
                   </p>
+
                   <button
                     type="button"
-                    onClick={() => handleToggleFollow(u.id)}
-                    className={`w-full py-1 rounded-md text-xs font-semibold ${
-                      isFollowing
-                        ? 'bg-neutral-200 dark:bg-ig-elevated text-black dark:text-white'
-                        : 'bg-ig-blue hover:bg-ig-blueHover text-white'
+                    onClick={() => handleFollowRequestClick(u.id)}
+                    className={`w-full py-1.5 px-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1 ${
+                      isRequested
+                        ? 'ig-tap bg-neutral-200 dark:bg-white/10 text-black dark:text-slate-200 border border-white/10'
+                        : 'ig-primary-btn'
                     }`}
                   >
-                    {isFollowing ? 'Following' : 'Follow'}
+                    {isRequested ? (
+                      <>
+                        <Clock className="w-3.5 h-3.5 text-amber-400" />
+                        <span>Requested</span>
+                      </>
+                    ) : (
+                      <>
+                        <UserPlus className="w-3.5 h-3.5" />
+                        <span>Follow</span>
+                      </>
+                    )}
                   </button>
                 </div>
               );
@@ -240,19 +261,18 @@ export default function HomeFeedPage() {
           <p className="text-xs text-ig-mutedDark">Loading feed...</p>
         </div>
       ) : posts.length === 0 ? (
-        <div className="mx-3 sm:mx-0 py-16 px-6 rounded-2xl border border-ig-borderLight dark:border-ig-borderDark text-center space-y-3">
-          <div className="w-16 h-16 mx-auto rounded-full border-2 border-black dark:border-white flex items-center justify-center">
+        <div className="mx-3 sm:mx-0 py-16 px-6 rounded-2xl border border-ig-borderLight dark:border-white/10 text-center space-y-3">
+          <div className="w-16 h-16 mx-auto rounded-full border-2 border-black dark:border-white/40 flex items-center justify-center">
             <Camera className="w-8 h-8" />
           </div>
           <h2 className="text-lg font-bold">Share Photos & Videos</h2>
           <p className="text-xs text-ig-mutedDark max-w-xs mx-auto">
-            When you share photos or videos, they will appear right here on your
-            feed.
+            When you share photos or videos, they will appear right here on your feed.
           </p>
           <button
             type="button"
             onClick={openCreateModal}
-            className="mt-2 px-4 py-2 rounded-lg bg-ig-blue hover:bg-ig-blueHover text-white text-xs font-semibold"
+            className="ig-primary-btn mt-2 px-5 py-2.5 rounded-xl text-xs font-semibold"
           >
             Share your first post
           </button>
@@ -267,7 +287,6 @@ export default function HomeFeedPage() {
               onToggleSave={handleToggleSave}
               onOpenComments={(p) => setActiveCommentPost(p)}
               onDeletePost={handleDeletePost}
-              onCommentCountChange={handleCommentCountChange}
             />
           ))}
         </div>

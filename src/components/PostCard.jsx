@@ -14,31 +14,31 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
-import { supabase } from '../lib/supabase';
 import Avatar from './Avatar';
 
 function formatTimeAgo(dateStr) {
-  const diff = Math.max(
-    1,
-    Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000)
-  );
+  const diff = Math.max(1, Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000));
   if (diff < 60) return `${diff}s ago`;
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
   if (diff < 604800) return `${Math.floor(diff / 86400)}d ago`;
-  return new Date(dateStr).toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-  });
+  return new Date(dateStr).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+function formatCompactCount(num) {
+  const n = Number(num) || 0;
+  if (n >= 1000000) return `${(n / 1000000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return n.toLocaleString();
 }
 
 export default function PostCard({
   post,
+  hasActiveStory = false,
   onToggleLike,
   onToggleSave,
   onOpenComments,
   onDeletePost,
-  onCommentCountChange,
 }) {
   const { user } = useAuth();
   const [slideIndex, setSlideIndex] = useState(0);
@@ -47,8 +47,6 @@ export default function PostCard({
   const [songPlaying, setSongPlaying] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [expandedCaption, setExpandedCaption] = useState(false);
-  const [quickComment, setQuickComment] = useState('');
-  const [sendingComment, setSendingComment] = useState(false);
   const lastTapRef = useRef(0);
   const songAudioRef = useRef(null);
 
@@ -106,28 +104,6 @@ export default function PostCard({
     lastTapRef.current = now;
   };
 
-  const handleQuickComment = async (e) => {
-    e.preventDefault();
-    const clean = quickComment.trim();
-    if (!clean || sendingComment || !user) return;
-    setSendingComment(true);
-    try {
-      const { error } = await supabase.from('comments').insert({
-        post_id: post.id,
-        user_id: user.id,
-        content: clean,
-      });
-      if (error) throw error;
-      setQuickComment('');
-      onCommentCountChange?.(post.id, commentCount + 1);
-      toast.success('Comment posted');
-    } catch (err) {
-      toast.error(err.message || 'Could not post comment.');
-    } finally {
-      setSendingComment(false);
-    }
-  };
-
   const handleShareLink = () => {
     const url = `${window.location.origin}/?post=${post.id}`;
     navigator.clipboard?.writeText(url);
@@ -135,14 +111,15 @@ export default function PostCard({
   };
 
   return (
-    <article className="border-b border-ig-borderLight dark:border-ig-borderDark pb-4 mb-2 bg-white dark:bg-black">
-      <div className="px-3 sm:px-0 py-2.5 flex items-center justify-between">
+    <article className="w-full overflow-hidden border-b border-ig-borderLight dark:border-white/10 pb-4 mb-2 bg-white dark:bg-[#07080c]">
+      {/* Post Header */}
+      <div className="px-3.5 sm:px-0 py-2.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
           <Avatar
             src={post.profiles?.avatar_url}
             username={post.profiles?.username}
             size="sm"
-            hasStory
+            hasStory={hasActiveStory}
             to={`/profile/${post.profiles?.username}`}
           />
           <div className="min-w-0">
@@ -150,7 +127,7 @@ export default function PostCard({
               <span className="text-sm font-semibold truncate">
                 {post.profiles?.username || 'instagram_user'}
               </span>
-              <span className="text-xs text-ig-mutedLight dark:text-ig-mutedDark">
+              <span className="text-xs text-ig-mutedLight dark:text-ig-mutedDark shrink-0">
                 • {formatTimeAgo(post.created_at)}
               </span>
             </div>
@@ -158,13 +135,9 @@ export default function PostCard({
               <button
                 type="button"
                 onClick={togglePostSong}
-                className="flex items-center gap-1 text-[11px] text-ig-blue font-medium truncate hover:underline"
+                className="ig-tap flex items-center gap-1 text-[11px] text-ig-blue font-medium truncate hover:underline"
               >
-                <Music2
-                  className={`w-3 h-3 shrink-0 ${
-                    songPlaying ? 'animate-spin' : ''
-                  }`}
-                />
+                <Music2 className={`w-3 h-3 shrink-0 ${songPlaying ? 'animate-spin' : ''}`} />
                 <span className="truncate">
                   {post.song_title} • {post.song_artist}
                 </span>
@@ -179,11 +152,11 @@ export default function PostCard({
           </div>
         </div>
 
-        <div className="relative">
+        <div className="relative shrink-0">
           <button
             type="button"
             onClick={() => setMenuOpen((o) => !o)}
-            className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-900"
+            className="ig-tap p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-white/10"
           >
             <MoreHorizontal className="w-5 h-5" />
           </button>
@@ -191,7 +164,7 @@ export default function PostCard({
           {menuOpen && (
             <div
               onMouseLeave={() => setMenuOpen(false)}
-              className="absolute right-0 mt-1 w-40 rounded-xl border border-ig-borderLight dark:border-ig-borderDark bg-white dark:bg-ig-elevated shadow-lg py-1 z-20 text-xs"
+              className="absolute right-0 mt-1 w-40 rounded-2xl border border-ig-borderLight dark:border-white/15 bg-white dark:bg-[#141722] shadow-xl py-1 z-20 text-xs"
             >
               <button
                 type="button"
@@ -199,7 +172,7 @@ export default function PostCard({
                   setMenuOpen(false);
                   handleShareLink();
                 }}
-                className="w-full px-3.5 py-2 text-left hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                className="w-full px-3.5 py-2 text-left hover:bg-neutral-100 dark:hover:bg-white/10"
               >
                 Copy link
               </button>
@@ -210,7 +183,7 @@ export default function PostCard({
                     setMenuOpen(false);
                     onDeletePost(post.id);
                   }}
-                  className="w-full px-3.5 py-2 text-left text-ig-red font-semibold hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2"
+                  className="w-full px-3.5 py-2 text-left text-ig-red font-semibold hover:bg-ig-red/10 flex items-center gap-2"
                 >
                   <Trash2 className="w-3.5 h-3.5" /> Delete post
                 </button>
@@ -220,9 +193,10 @@ export default function PostCard({
         </div>
       </div>
 
+      {/* Media Box */}
       <div
         onClick={handleMediaTap}
-        className="relative w-full bg-neutral-100 dark:bg-ig-surface sm:rounded-md overflow-hidden select-none flex items-center justify-center max-h-[580px]"
+        className="relative w-full bg-neutral-100 dark:bg-[#0d0f17] sm:rounded-2xl overflow-hidden select-none flex items-center justify-center max-h-[580px]"
       >
         {mediaTypes[slideIndex] === 'video' ? (
           <div className="relative w-full flex items-center justify-center bg-black">
@@ -256,7 +230,7 @@ export default function PostCard({
                   setMuted((m) => !m);
                 }
               }}
-              className="absolute bottom-3 right-3 p-2 rounded-full bg-black/65 text-white"
+              className="ig-tap absolute bottom-3 right-3 p-2 rounded-full bg-black/65 backdrop-blur-md text-white border border-white/15"
             >
               {(post.song_url ? !songPlaying : muted) ? (
                 <VolumeX className="w-4 h-4" />
@@ -277,7 +251,7 @@ export default function PostCard({
               <button
                 type="button"
                 onClick={togglePostSong}
-                className="absolute bottom-3 right-3 p-2 rounded-full bg-black/65 text-white"
+                className="ig-tap absolute bottom-3 right-3 p-2 rounded-full bg-black/65 backdrop-blur-md text-white border border-white/15"
                 title="Play / Mute song"
               >
                 {songPlaying ? (
@@ -308,7 +282,7 @@ export default function PostCard({
                   e.stopPropagation();
                   setSlideIndex((i) => i - 1);
                 }}
-                className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-black/60 text-white"
+                className="ig-tap absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-black/60 text-white"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -320,7 +294,7 @@ export default function PostCard({
                   e.stopPropagation();
                   setSlideIndex((i) => i + 1);
                 }}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-black/60 text-white"
+                className="ig-tap absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-black/60 text-white"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -329,30 +303,41 @@ export default function PostCard({
         )}
       </div>
 
-      <div className="px-3 sm:px-0 pt-3 flex items-center justify-between">
+      {/* Interactive Action Row */}
+      <div className="px-3.5 sm:px-0 pt-3 flex items-center justify-between">
         <div className="flex items-center gap-4">
           <button
             type="button"
             onClick={() => onToggleLike(post.id, isLiked)}
-            className="active:scale-125 transition-transform"
+            className="ig-tap flex items-center gap-1.5 group"
           >
             <Heart
-              className={`w-6 h-6 ${
-                isLiked ? 'text-ig-red fill-ig-red' : 'hover:text-neutral-500'
+              className={`w-6 h-6 transition-colors ${
+                isLiked
+                  ? 'text-ig-red fill-ig-red drop-shadow-[0_0_8px_rgba(255,48,64,0.5)]'
+                  : 'group-hover:text-ig-red'
               }`}
             />
+            <span className="text-sm font-semibold">
+              {formatCompactCount(likeCount)}
+            </span>
           </button>
+
           <button
             type="button"
             onClick={() => onOpenComments(post)}
-            className="hover:text-neutral-500"
+            className="ig-tap flex items-center gap-1.5 group"
           >
-            <MessageCircle className="w-6 h-6" />
+            <MessageCircle className="w-6 h-6 group-hover:text-ig-blue transition-colors" />
+            <span className="text-sm font-semibold">
+              {formatCompactCount(commentCount)}
+            </span>
           </button>
+
           <button
             type="button"
             onClick={handleShareLink}
-            className="hover:text-neutral-500"
+            className="ig-tap p-1 hover:text-ig-blue transition-colors"
           >
             <Send className="w-6 h-6" />
           </button>
@@ -361,35 +346,29 @@ export default function PostCard({
         <button
           type="button"
           onClick={() => onToggleSave(post.id, isSaved)}
-          className="active:scale-110 transition-transform"
+          className="ig-tap p-1"
         >
           <Bookmark
             className={`w-6 h-6 ${
               isSaved
                 ? 'fill-current text-black dark:text-white'
-                : 'hover:text-neutral-500'
+                : 'hover:text-ig-blue transition-colors'
             }`}
           />
         </button>
       </div>
 
-      <div className="px-3 sm:px-0 mt-2 space-y-1 text-sm">
-        <p className="font-semibold">
-          {likeCount === 1 ? '1 like' : `${likeCount.toLocaleString()} likes`}
-        </p>
-
-        {post.caption && (
-          <p className="break-words">
-            <span className="font-semibold mr-1.5">
-              {post.profiles?.username}
-            </span>
-            {post.caption.length > 120 && !expandedCaption ? (
+      {post.caption && (
+        <div className="px-3.5 sm:px-0 mt-2 text-sm">
+          <p className="break-words leading-relaxed">
+            <span className="font-semibold mr-1.5">{post.profiles?.username}</span>
+            {post.caption.length > 130 && !expandedCaption ? (
               <>
-                {post.caption.slice(0, 120)}...{' '}
+                {post.caption.slice(0, 130)}...{' '}
                 <button
                   type="button"
                   onClick={() => setExpandedCaption(true)}
-                  className="text-ig-mutedDark text-xs"
+                  className="text-ig-mutedDark text-xs font-medium"
                 >
                   more
                 </button>
@@ -398,41 +377,8 @@ export default function PostCard({
               post.caption
             )}
           </p>
-        )}
-
-        {commentCount > 0 && (
-          <button
-            type="button"
-            onClick={() => onOpenComments(post)}
-            className="block text-xs text-ig-mutedDark hover:underline pt-0.5"
-          >
-            View all {commentCount}{' '}
-            {commentCount === 1 ? 'comment' : 'comments'}
-          </button>
-        )}
-
-        <form
-          onSubmit={handleQuickComment}
-          className="flex items-center gap-2 pt-1"
-        >
-          <input
-            type="text"
-            placeholder="Add a comment..."
-            value={quickComment}
-            onChange={(e) => setQuickComment(e.target.value)}
-            className="flex-1 bg-transparent text-xs focus:outline-none"
-          />
-          {quickComment.trim().length > 0 && (
-            <button
-              type="submit"
-              disabled={sendingComment}
-              className="text-xs font-semibold text-ig-blue"
-            >
-              Post
-            </button>
-          )}
-        </form>
-      </div>
+        </div>
+      )}
     </article>
   );
 }

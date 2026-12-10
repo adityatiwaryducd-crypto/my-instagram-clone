@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import {
   ChevronLeft,
   ChevronRight,
-  Eye,
   Heart,
   ImagePlus,
   Loader2,
@@ -12,6 +11,7 @@ import {
   Plus,
   Send,
   Trash2,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -22,13 +22,10 @@ import { supabase, uploadMediaToBucket } from '../lib/supabase';
 import Avatar from './Avatar';
 import MediaAudioStudio from './MediaAudioStudio';
 
-const STORY_REACTIONS = ['❤️', '🔥', '😂', '😍', '👏', '😢'];
+const STORY_QUICK_EMOJIS = ['❤️', '🙌', '🔥', '👏', '😢', '😍', '😮', '😂'];
 
 function timeAgoShort(dateStr) {
-  const diff = Math.max(
-    1,
-    Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000)
-  );
+  const diff = Math.max(1, Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000));
   if (diff < 60) return `${diff}s`;
   if (diff < 3600) return `${Math.floor(diff / 60)}m`;
   return `${Math.floor(diff / 3600)}h`;
@@ -39,6 +36,7 @@ export default function StoriesBar() {
   const fileInputRef = useRef(null);
   const viewerVideoRef = useRef(null);
   const viewerAudioRef = useRef(null);
+  const commentInputRef = useRef(null);
 
   const [storyGroups, setStoryGroups] = useState([]);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -51,20 +49,27 @@ export default function StoriesBar() {
   const [selectedAudio, setSelectedAudio] = useState(null);
   const [uploading, setUploading] = useState(false);
 
-  // Viewer State
+  // Story Viewer State
   const [viewerGroupIdx, setViewerGroupIdx] = useState(null);
   const [viewerItemIdx, setViewerItemIdx] = useState(0);
   const [progress, setProgress] = useState(0);
   const [muted, setMuted] = useState(false);
   const [floatingEmoji, setFloatingEmoji] = useState('');
 
-  // Drawers inside Story Viewer
+  // Rotating Floating Comment Bubble Index
+  const [bubbleIdx, setBubbleIdx] = useState(0);
+
+  // Story Comments Bottom-Sheet State (with Reply & Hide)
   const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
-  const [viewersDrawerOpen, setViewersDrawerOpen] = useState(false);
   const [storyComments, setStoryComments] = useState([]);
   const [loadingComments, setLoadingComments] = useState(false);
   const [replyText, setReplyText] = useState('');
+  const [replyingToComment, setReplyingToComment] = useState(null);
+  const [hiddenCommentIds, setHiddenCommentIds] = useState(new Set());
   const [sendingReply, setSendingReply] = useState(false);
+
+  // Own Story "Activity" (Who viewed your story) Bottom-Sheet
+  const [activityDrawerOpen, setActivityDrawerOpen] = useState(false);
 
   const loadStories = useCallback(async () => {
     const nowIso = new Date().toISOString();
@@ -98,7 +103,15 @@ export default function StoriesBar() {
           created_at,
           profiles:viewer_id (id, username, full_name, avatar_url)
         ),
-        story_comments (count)
+        story_comments (
+          id,
+          user_id,
+          parent_id,
+          content,
+          is_reaction,
+          created_at,
+          profiles:user_id (id, username, full_name, avatar_url)
+        )
       `
       )
       .gt('expires_at', nowIso)
@@ -174,18 +187,10 @@ export default function StoriesBar() {
       let finalSongUrl = selectedAudio?.previewUrl || null;
       if (selectedAudio?.localFile) {
         try {
-          const audRes = await uploadMediaToBucket(
-            'audio',
-            user.id,
-            selectedAudio.localFile
-          );
+          const audRes = await uploadMediaToBucket('audio', user.id, selectedAudio.localFile);
           finalSongUrl = audRes.publicUrl;
         } catch {
-          const audFallback = await uploadMediaToBucket(
-            'posts',
-            user.id,
-            selectedAudio.localFile
-          );
+          const audFallback = await uploadMediaToBucket('posts', user.id, selectedAudio.localFile);
           finalSongUrl = audFallback.publicUrl;
         }
       }
@@ -200,15 +205,10 @@ export default function StoriesBar() {
         song_url: finalSongUrl,
         song_cover: selectedAudio?.cover || null,
         audio_start: selectedAudio ? Number(selectedAudio.start || 0) : 0,
-        audio_end: selectedAudio
-          ? Number(selectedAudio.end || selectedAudio.duration || 30)
-          : null,
-        video_start:
-          storyPreview?.type === 'video' ? Number(videoStart || 0) : 0,
+        audio_end: selectedAudio ? Number(selectedAudio.end || selectedAudio.duration || 30) : null,
+        video_start: storyPreview?.type === 'video' ? Number(videoStart || 0) : 0,
         video_end:
-          storyPreview?.type === 'video' && videoEnd > 0
-            ? Number(videoEnd)
-            : null,
+          storyPreview?.type === 'video' && videoEnd > 0 ? Number(videoEnd) : null,
       });
 
       if (error) throw error;
@@ -227,14 +227,37 @@ export default function StoriesBar() {
     }
   };
 
-  const activeGroup =
-    viewerGroupIdx !== null ? storyGroups[viewerGroupIdx] : null;
+  const activeGroup = viewerGroupIdx !== null ? storyGroups[viewerGroupIdx] : null;
   const activeStory = activeGroup?.items?.[viewerItemIdx] || null;
-  const isOwnActiveStory = Boolean(
-    activeStory && activeStory.user_id === user?.id
+  const isOwnActiveStory = Boolean(activeStory && activeStory.user_id === user?.id);
+
+  // Sync comments list whenever activeStory changes
+  useEffect(() => {
+    if (!activeStory) return;
+    setBubbleIdx(0);
+    setReplyingToComment(null);
+    const initialComments = [...(activeStory.story_comments || [])].sort(
+      (a, b) => new Date(a.created_at) - new Date(b.created_at)
+    );
+    setStoryComments(initialComments);
+  }, [activeStory?.id]);
+
+  // Rotate floating comment bubble every 2.8s
+  const visibleFloatingBubbles = storyComments.filter(
+    (c) => !hiddenCommentIds.has(c.id) && !c.parent_id
   );
 
-  // Record Story View automatically when watching someone else's story
+  useEffect(() => {
+    if (!activeStory || visibleFloatingBubbles.length <= 1 || commentsDrawerOpen || activityDrawerOpen) {
+      return;
+    }
+    const rotTimer = setInterval(() => {
+      setBubbleIdx((prev) => (prev + 1) % visibleFloatingBubbles.length);
+    }, 2800);
+    return () => clearInterval(rotTimer);
+  }, [activeStory?.id, visibleFloatingBubbles.length, commentsDrawerOpen, activityDrawerOpen]);
+
+  // Automatically record Story View when watching someone else's story
   useEffect(() => {
     if (!activeStory || !user?.id || activeStory.user_id === user.id) return;
     const alreadyViewed = (activeStory.story_views || []).some(
@@ -288,7 +311,8 @@ export default function StoriesBar() {
   const closeViewer = () => {
     stopViewerAudio();
     setCommentsDrawerOpen(false);
-    setViewersDrawerOpen(false);
+    setActivityDrawerOpen(false);
+    setReplyingToComment(null);
     setViewerGroupIdx(null);
     setViewerItemIdx(0);
     setProgress(0);
@@ -298,7 +322,7 @@ export default function StoriesBar() {
     if (!activeGroup) return;
     stopViewerAudio();
     setCommentsDrawerOpen(false);
-    setViewersDrawerOpen(false);
+    setActivityDrawerOpen(false);
     if (viewerItemIdx < activeGroup.items.length - 1) {
       setViewerItemIdx((i) => i + 1);
       setProgress(0);
@@ -315,7 +339,7 @@ export default function StoriesBar() {
     if (!activeGroup) return;
     stopViewerAudio();
     setCommentsDrawerOpen(false);
-    setViewersDrawerOpen(false);
+    setActivityDrawerOpen(false);
     if (viewerItemIdx > 0) {
       setViewerItemIdx((i) => i - 1);
       setProgress(0);
@@ -327,7 +351,6 @@ export default function StoriesBar() {
     }
   };
 
-  // Play trimmed audio when story changes
   useEffect(() => {
     stopViewerAudio();
     if (!activeStory) return;
@@ -353,16 +376,12 @@ export default function StoriesBar() {
     if (viewerAudioRef.current) viewerAudioRef.current.muted = muted;
   }, [muted]);
 
-  // Progress bar timer (pauses while Comments or Viewers popup is open)
+  // Progress timer (pauses while Comments or Activity drawer is open)
   useEffect(() => {
-    if (!activeStory || commentsDrawerOpen || viewersDrawerOpen) return;
+    if (!activeStory || commentsDrawerOpen || activityDrawerOpen) return;
     const clipSec =
       activeStory.media_type === 'video'
-        ? Math.max(
-            3,
-            (Number(activeStory.video_end) || 12) -
-              (Number(activeStory.video_start) || 0)
-          )
+        ? Math.max(3, (Number(activeStory.video_end) || 12) - (Number(activeStory.video_start) || 0))
         : 6;
     const durationMs = clipSec * 1000;
     const stepMs = 50;
@@ -380,13 +399,16 @@ export default function StoriesBar() {
     }, stepMs);
 
     return () => clearInterval(interval);
-  }, [activeStory, commentsDrawerOpen, viewersDrawerOpen, goNextStory]);
+  }, [activeStory, commentsDrawerOpen, activityDrawerOpen, goNextStory]);
 
   const handleToggleStoryLike = async () => {
     if (!activeStory || !user) return;
-    const liked = (activeStory.story_likes || []).some(
-      (l) => l.user_id === user.id
-    );
+    const liked = (activeStory.story_likes || []).some((l) => l.user_id === user.id);
+
+    if (!liked) {
+      setFloatingEmoji('❤️');
+      setTimeout(() => setFloatingEmoji(''), 900);
+    }
 
     setStoryGroups((prev) =>
       prev.map((g, gIdx) => {
@@ -428,10 +450,8 @@ export default function StoriesBar() {
     }
   };
 
-  const handleSendReactionOrComment = async (
-    textToSend,
-    isReaction = false
-  ) => {
+  // Comments stay on the Story (with nested Reply support)
+  const handleSendStoryComment = async (textToSend, isReaction = false) => {
     const clean = textToSend.trim();
     if (!clean || !activeStory || !user || sendingReply) return;
 
@@ -446,11 +466,12 @@ export default function StoriesBar() {
       .insert({
         story_id: activeStory.id,
         user_id: user.id,
+        parent_id: replyingToComment?.parentId || null,
         content: clean,
         is_reaction: isReaction,
       })
       .select(
-        'id, user_id, content, is_reaction, created_at, profiles:user_id (username, avatar_url)'
+        'id, user_id, parent_id, content, is_reaction, created_at, profiles:user_id (id, username, full_name, avatar_url)'
       )
       .single();
 
@@ -463,29 +484,34 @@ export default function StoriesBar() {
             ...g,
             items: g.items.map((item, iIdx) => {
               if (iIdx !== viewerItemIdx) return item;
-              const prevCount = item.story_comments?.[0]?.count ?? 0;
-              return { ...item, story_comments: [{ count: prevCount + 1 }] };
+              return {
+                ...item,
+                story_comments: [...(item.story_comments || []), data],
+              };
             }),
           };
         })
       );
+      setReplyText('');
+      setReplyingToComment(null);
       if (!isReaction) {
-        setReplyText('');
-        toast.success('Comment sent!');
+        toast.success('Comment added to story!');
       }
+    } else if (error) {
+      toast.error(error.message || 'Could not add comment.');
     }
     setSendingReply(false);
   };
 
-  const openStoryComments = async () => {
+  const openStoryCommentsSheet = async () => {
     if (!activeStory) return;
-    setViewersDrawerOpen(false);
+    setActivityDrawerOpen(false);
     setCommentsDrawerOpen(true);
     setLoadingComments(true);
     const { data } = await supabase
       .from('story_comments')
       .select(
-        'id, user_id, content, is_reaction, created_at, profiles:user_id (username, avatar_url)'
+        'id, user_id, parent_id, content, is_reaction, created_at, profiles:user_id (id, username, full_name, avatar_url)'
       )
       .eq('story_id', activeStory.id)
       .order('created_at', { ascending: true });
@@ -493,9 +519,9 @@ export default function StoriesBar() {
     setLoadingComments(false);
   };
 
-  const openStoryViewers = async () => {
+  const openActivitySheet = async () => {
     setCommentsDrawerOpen(false);
-    setViewersDrawerOpen(true);
+    setActivityDrawerOpen(true);
     await loadStories();
   };
 
@@ -508,21 +534,15 @@ export default function StoriesBar() {
     }
   };
 
-  const myStoryGroupIndex = storyGroups.findIndex(
-    (g) => g.user.id === user?.id
-  );
-  const myStoryGroup =
-    myStoryGroupIndex !== -1 ? storyGroups[myStoryGroupIndex] : null;
+  const myStoryGroupIndex = storyGroups.findIndex((g) => g.user.id === user?.id);
+  const myStoryGroup = myStoryGroupIndex !== -1 ? storyGroups[myStoryGroupIndex] : null;
   const otherGroups = storyGroups.filter((g) => g.user.id !== user?.id);
 
-  const isStoryLiked = (activeStory?.story_likes || []).some(
-    (l) => l.user_id === user?.id
-  );
+  const isStoryLiked = (activeStory?.story_likes || []).some((l) => l.user_id === user?.id);
   const storyLikesList = activeStory?.story_likes || [];
   const storyLikeCount = storyLikesList.length;
-  const storyCommentCount = activeStory?.story_comments?.[0]?.count ?? 0;
 
-  // Combine viewers & likers so anyone who viewed or liked appears cleanly
+  // Combine viewers & likers for Activity ("Who viewed your story") sheet
   const likedUserIdSet = new Set(storyLikesList.map((l) => l.user_id));
   const mergedViewersMap = new Map();
   for (const v of activeStory?.story_views || []) {
@@ -535,10 +555,7 @@ export default function StoriesBar() {
     }
   }
   for (const l of storyLikesList) {
-    if (
-      l.user_id !== activeStory?.user_id &&
-      !mergedViewersMap.has(l.user_id)
-    ) {
+    if (l.user_id !== activeStory?.user_id && !mergedViewersMap.has(l.user_id)) {
       mergedViewersMap.set(l.user_id, {
         id: l.user_id,
         profile: l.profiles || { username: 'user' },
@@ -548,9 +565,27 @@ export default function StoriesBar() {
   }
   const mergedViewersList = Array.from(mergedViewersMap.values());
 
+  const currentFloatingBubble =
+    visibleFloatingBubbles.length > 0
+      ? visibleFloatingBubbles[bubbleIdx % visibleFloatingBubbles.length]
+      : null;
+
+  const rootStoryComments = storyComments.filter(
+    (c) => !c.parent_id && !hiddenCommentIds.has(c.id)
+  );
+  const storyRepliesMap = new Map();
+  for (const c of storyComments) {
+    if (c.parent_id && !hiddenCommentIds.has(c.id)) {
+      const arr = storyRepliesMap.get(c.parent_id) || [];
+      arr.push(c);
+      storyRepliesMap.set(c.parent_id, arr);
+    }
+  }
+
   return (
     <>
-      <section className="flex items-center gap-3.5 overflow-x-auto no-scrollbar px-3 sm:px-0 pb-4 mb-3 border-b border-ig-borderLight dark:border-ig-borderDark">
+      <section className="flex items-center gap-3.5 overflow-x-auto no-scrollbar px-3.5 sm:px-0 pb-4 mb-3 border-b border-ig-borderLight dark:border-white/10">
+        {/* Your Story Circle: Red/Orange Ring ONLY when myStoryGroup exists */}
         <div className="flex flex-col items-center gap-1 shrink-0">
           <div className="relative">
             <Avatar
@@ -572,7 +607,7 @@ export default function StoriesBar() {
               type="button"
               onClick={() => setUploadOpen(true)}
               title="Add to story"
-              className="absolute bottom-0 right-0 w-5 h-5 rounded-full bg-ig-blue text-white border-2 border-white dark:border-black flex items-center justify-center"
+              className="ig-tap absolute bottom-0 right-0 w-5 h-5 rounded-full bg-ig-blue text-white border-2 border-white dark:border-black flex items-center justify-center"
             >
               <Plus className="w-3.5 h-3.5 stroke-[3]" />
             </button>
@@ -582,10 +617,9 @@ export default function StoriesBar() {
           </span>
         </div>
 
+        {/* Active Stories of Other Users (Only users with active stories appear with ring) */}
         {otherGroups.map((group) => {
-          const actualIdx = storyGroups.findIndex(
-            (g) => g.user.id === group.user.id
-          );
+          const actualIdx = storyGroups.findIndex((g) => g.user.id === group.user.id);
           return (
             <button
               key={group.user.id}
@@ -594,7 +628,7 @@ export default function StoriesBar() {
                 setViewerGroupIdx(actualIdx);
                 setViewerItemIdx(0);
               }}
-              className="flex flex-col items-center gap-1 shrink-0"
+              className="ig-tap flex flex-col items-center gap-1 shrink-0"
             >
               <Avatar
                 src={group.user.avatar_url}
@@ -602,9 +636,7 @@ export default function StoriesBar() {
                 size="lg"
                 hasStory
               />
-              <span className="text-[11px] max-w-[68px] truncate">
-                {group.user.username}
-              </span>
+              <span className="text-[11px] max-w-[68px] truncate">{group.user.username}</span>
             </button>
           );
         })}
@@ -613,8 +645,8 @@ export default function StoriesBar() {
       {/* Add Story Modal */}
       {uploadOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 overflow-y-auto">
-          <div className="w-full max-w-sm bg-white dark:bg-ig-surface rounded-2xl border border-ig-borderLight dark:border-ig-borderDark overflow-hidden my-auto">
-            <div className="h-12 px-4 border-b border-ig-borderLight dark:border-ig-borderDark flex items-center justify-between">
+          <div className="w-full max-w-sm bg-white dark:bg-[#12141f] rounded-3xl border border-ig-borderLight dark:border-white/15 overflow-hidden my-auto shadow-2xl">
+            <div className="h-12 px-4 border-b border-ig-borderLight dark:border-white/10 flex items-center justify-between">
               <button type="button" onClick={() => setUploadOpen(false)}>
                 <X className="w-5 h-5" />
               </button>
@@ -626,16 +658,14 @@ export default function StoriesBar() {
               {!storyPreview ? (
                 <div
                   onClick={() => fileInputRef.current?.click()}
-                  className="h-60 rounded-xl border-2 border-dashed border-ig-borderLight dark:border-ig-borderDark flex flex-col items-center justify-center cursor-pointer hover:border-ig-blue"
+                  className="h-60 rounded-2xl border-2 border-dashed border-ig-borderLight dark:border-white/15 flex flex-col items-center justify-center cursor-pointer hover:border-ig-blue"
                 >
                   <ImagePlus className="w-10 h-10 text-ig-blue mb-2" />
                   <p className="text-sm font-medium">Select photo or video</p>
-                  <p className="text-xs text-ig-mutedDark mt-1">
-                    Crop video & add music
-                  </p>
+                  <p className="text-xs text-ig-mutedDark mt-1">Crop video & add music</p>
                 </div>
               ) : (
-                <div className="relative h-64 rounded-xl bg-black overflow-hidden flex items-center justify-center">
+                <div className="relative h-64 rounded-2xl bg-black overflow-hidden flex items-center justify-center">
                   {storyPreview.type === 'video' ? (
                     <video
                       src={storyPreview.url}
@@ -646,10 +676,7 @@ export default function StoriesBar() {
                         e.currentTarget.currentTime = videoStart;
                       }}
                       onTimeUpdate={(e) => {
-                        if (
-                          videoEnd > 0 &&
-                          e.currentTarget.currentTime >= videoEnd
-                        ) {
+                        if (videoEnd > 0 && e.currentTarget.currentTime >= videoEnd) {
                           e.currentTarget.currentTime = videoStart;
                         }
                       }}
@@ -695,14 +722,14 @@ export default function StoriesBar() {
                 placeholder="Add a caption to your story..."
                 value={storyCaption}
                 onChange={(e) => setStoryCaption(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg text-xs bg-neutral-100 dark:bg-ig-elevated border border-ig-borderLight dark:border-ig-borderDark focus:outline-none"
+                className="w-full px-3 py-2.5 rounded-xl text-xs bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 focus:outline-none"
               />
 
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex-1 py-2 rounded-lg border border-ig-borderLight dark:border-ig-borderDark text-xs font-semibold"
+                  className="ig-tap flex-1 py-2.5 rounded-xl border border-ig-borderLight dark:border-white/15 text-xs font-semibold"
                 >
                   {storyPreview ? 'Change' : 'Choose file'}
                 </button>
@@ -710,13 +737,9 @@ export default function StoriesBar() {
                   type="button"
                   disabled={!storyFile || uploading}
                   onClick={handlePublishStory}
-                  className="flex-1 py-2 rounded-lg bg-ig-blue hover:bg-ig-blueHover disabled:opacity-45 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                  className="ig-primary-btn flex-1 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 disabled:opacity-45"
                 >
-                  {uploading ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    'Share Story'
-                  )}
+                  {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Share Story'}
                 </button>
               </div>
             </div>
@@ -727,9 +750,9 @@ export default function StoriesBar() {
       {/* Full-Screen Story Viewer */}
       {activeGroup && activeStory && (
         <div className="fixed inset-0 z-50 bg-black flex items-center justify-center">
-          <div className="relative w-full max-w-[420px] h-full sm:h-[92vh] sm:rounded-2xl overflow-hidden bg-neutral-950 flex flex-col justify-between">
-            {/* Top Progress + User Header */}
-            <div className="absolute top-0 inset-x-0 z-20 p-3 bg-gradient-to-b from-black/80 to-transparent space-y-2">
+          <div className="relative w-full max-w-[420px] h-full sm:h-[92vh] sm:rounded-3xl overflow-hidden bg-neutral-950 flex flex-col justify-between border-0 sm:border border-white/15">
+            {/* Top Progress Bars + User Header */}
+            <div className="absolute top-0 inset-x-0 z-20 p-3 bg-gradient-to-b from-black/85 to-transparent space-y-2">
               <div className="flex gap-1">
                 {activeGroup.items.map((item, idx) => (
                   <div
@@ -782,19 +805,15 @@ export default function StoriesBar() {
                   <button
                     type="button"
                     onClick={() => setMuted((m) => !m)}
-                    className="p-1.5 rounded-full hover:bg-white/15 text-white"
+                    className="ig-tap p-1.5 rounded-full hover:bg-white/15 text-white"
                   >
-                    {muted ? (
-                      <VolumeX className="w-4 h-4" />
-                    ) : (
-                      <Volume2 className="w-4 h-4" />
-                    )}
+                    {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                   </button>
                   {isOwnActiveStory && (
                     <button
                       type="button"
                       onClick={() => handleDeleteStory(activeStory.id)}
-                      className="p-1.5 rounded-full hover:bg-white/15 text-white"
+                      className="ig-tap p-1.5 rounded-full hover:bg-white/15 text-white"
                       title="Delete story"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -803,7 +822,7 @@ export default function StoriesBar() {
                   <button
                     type="button"
                     onClick={closeViewer}
-                    className="p-1.5 rounded-full hover:bg-white/15 text-white"
+                    className="ig-tap p-1.5 rounded-full hover:bg-white/15 text-white"
                   >
                     <X className="w-5 h-5" />
                   </button>
@@ -811,7 +830,7 @@ export default function StoriesBar() {
               </div>
             </div>
 
-            {/* Media Area */}
+            {/* Center Media + Floating Rising Hearts on Own Story */}
             <div className="relative w-full h-full flex items-center justify-center">
               {activeStory.media_type === 'video' ? (
                 <video
@@ -823,9 +842,7 @@ export default function StoriesBar() {
                   playsInline
                   onLoadedMetadata={(e) => {
                     if (activeStory.video_start) {
-                      e.currentTarget.currentTime = Number(
-                        activeStory.video_start
-                      );
+                      e.currentTarget.currentTime = Number(activeStory.video_start);
                     }
                   }}
                   onTimeUpdate={(e) => {
@@ -845,11 +862,18 @@ export default function StoriesBar() {
                 />
               )}
 
+              {/* Floating Rising Heart Badge when Own Story has Likes */}
+              {isOwnActiveStory && storyLikeCount > 0 && (
+                <div className="absolute bottom-28 left-5 z-20 pointer-events-none flex items-center gap-1 animate-bounce">
+                  <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-pink-500 to-amber-500 flex items-center justify-center shadow-lg">
+                    <Heart className="w-5 h-5 text-white fill-white" />
+                  </div>
+                </div>
+              )}
+
               {floatingEmoji && (
                 <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-30">
-                  <span className="text-7xl animate-heart-pop">
-                    {floatingEmoji}
-                  </span>
+                  <span className="text-7xl animate-heart-pop">{floatingEmoji}</span>
                 </div>
               )}
 
@@ -882,191 +906,280 @@ export default function StoriesBar() {
               </button>
             </div>
 
-            {/* Bottom Controls */}
-            <div className="absolute bottom-0 inset-x-0 z-20 p-3.5 bg-gradient-to-t from-black/90 via-black/60 to-transparent text-white space-y-2.5">
+            {/* Bottom Controls + Rotating Floating Comment Bubble */}
+            <div className="absolute bottom-0 inset-x-0 z-20 p-3.5 bg-gradient-to-t from-black/95 via-black/70 to-transparent text-white space-y-2.5">
               {activeStory.caption && (
-                <p className="text-xs text-center text-white/95 px-2">
-                  {activeStory.caption}
-                </p>
+                <p className="text-xs text-center text-white/95 px-2">{activeStory.caption}</p>
+              )}
+
+              {/* Rotating Floating Comment Pill (Shown on BOTH Own Story & Others' Story — Tap to open Reply/Hide Popup) */}
+              {currentFloatingBubble && (
+                <div className="flex items-center justify-start">
+                  <button
+                    key={currentFloatingBubble.id}
+                    type="button"
+                    onClick={openStoryCommentsSheet}
+                    className="ig-tap flex items-center gap-2 px-3 py-1.5 rounded-full bg-neutral-900/90 backdrop-blur-md border border-white/15 shadow-lg max-w-[85%] animate-fade-in"
+                  >
+                    <Avatar
+                      src={currentFloatingBubble.profiles?.avatar_url}
+                      username={currentFloatingBubble.profiles?.username}
+                      size="xs"
+                    />
+                    <span className="text-xs text-white truncate">
+                      {currentFloatingBubble.content}
+                    </span>
+                    {visibleFloatingBubbles.length > 1 && (
+                      <span className="text-[10px] text-white/60 shrink-0">
+                        +{(bubbleIdx % visibleFloatingBubbles.length) + 1}/
+                        {visibleFloatingBubbles.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
               )}
 
               {isOwnActiveStory ? (
-                /* Owner Bottom Bar: WhatsApp-style "Seen by" & Comments Button */
-                <div className="flex items-center justify-between gap-2 pt-1">
+                /* OWN STORY BOTTOM BAR: Activity (Stacked Avatars) + Comments + Share + Delete */
+                <div className="flex items-center justify-between pt-1 border-t border-white/10">
                   <button
                     type="button"
-                    onClick={openStoryViewers}
-                    className="flex items-center gap-2 px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md text-xs font-semibold transition-colors"
+                    onClick={openActivitySheet}
+                    className="ig-tap flex flex-col items-center gap-1 px-2 py-1"
                   >
-                    <Eye className="w-4 h-4 text-emerald-400" />
-                    <span>Seen by {mergedViewersList.length}</span>
-                    {storyLikeCount > 0 && (
-                      <span className="inline-flex items-center gap-1 pl-1.5 border-l border-white/25 text-emerald-400">
-                        <Heart className="w-3.5 h-3.5 fill-emerald-400 text-emerald-400" />
-                        {storyLikeCount}
+                    {mergedViewersList.length > 0 ? (
+                      <div className="flex -space-x-2">
+                        {mergedViewersList.slice(0, 3).map((v) => (
+                          <div
+                            key={v.id}
+                            className="ring-2 ring-black rounded-full overflow-hidden"
+                          >
+                            <Avatar
+                              src={v.profile?.avatar_url}
+                              username={v.profile?.username}
+                              size="xs"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <Users className="w-5 h-5 text-white/90" />
+                    )}
+                    <span className="text-[11px] font-semibold">Activity</span>
+                  </button>
+
+                  <div className="flex items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={openStoryCommentsSheet}
+                      className="ig-tap flex flex-col items-center gap-1"
+                    >
+                      <MessageCircle className="w-5 h-5" />
+                      <span className="text-[10px]">
+                        Comments ({storyComments.length})
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(window.location.origin);
+                        toast.success('Story link copied!');
+                      }}
+                      className="ig-tap flex flex-col items-center gap-1"
+                    >
+                      <Send className="w-5 h-5" />
+                      <span className="text-[10px]">Send</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteStory(activeStory.id)}
+                      className="ig-tap flex flex-col items-center gap-1 text-ig-red"
+                    >
+                      <Trash2 className="w-5 h-5" />
+                      <span className="text-[10px]">Delete</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                /* OTHER USER'S STORY BOTTOM BAR: "Send message" + Heart + Comment + Share */
+                <div className="flex items-center gap-2 pt-1">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      handleSendStoryComment(replyText, false);
+                    }}
+                    className="flex-1 flex items-center gap-2 px-4 py-2.5 rounded-full border border-white/35 bg-black/45 backdrop-blur-md"
+                  >
+                    <input
+                      type="text"
+                      placeholder="Send message"
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      className="flex-1 bg-transparent text-xs text-white placeholder:text-white/75 focus:outline-none"
+                    />
+                    {replyText.trim() && (
+                      <button
+                        type="submit"
+                        disabled={sendingReply}
+                        className="ig-tap text-ig-blue font-semibold text-xs"
+                      >
+                        <Send className="w-4 h-4" />
+                      </button>
+                    )}
+                  </form>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleStoryLike}
+                    className="ig-tap p-2 rounded-full"
+                  >
+                    <Heart
+                      className={`w-6 h-6 ${
+                        isStoryLiked ? 'text-ig-red fill-ig-red' : 'text-white'
+                      }`}
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={openStoryCommentsSheet}
+                    className="ig-tap relative p-2 rounded-full"
+                  >
+                    <MessageCircle className="w-6 h-6" />
+                    {storyComments.length > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 px-1 rounded-full bg-ig-blue text-[10px] font-bold">
+                        {storyComments.length}
                       </span>
                     )}
                   </button>
 
                   <button
                     type="button"
-                    onClick={openStoryComments}
-                    className="flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-md text-xs font-semibold"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(window.location.origin);
+                      toast.success('Link copied!');
+                    }}
+                    className="ig-tap p-2 rounded-full"
                   >
-                    <MessageCircle className="w-4 h-4" />
-                    <span>{storyCommentCount}</span>
+                    <Send className="w-6 h-6" />
                   </button>
                 </div>
-              ) : (
-                /* Viewer Bottom Bar: Quick Emoji Reactions + Comment + Like */
-                <>
-                  <div className="flex items-center justify-center gap-2.5">
-                    {STORY_REACTIONS.map((emoji) => (
-                      <button
-                        key={emoji}
-                        type="button"
-                        onClick={() => handleSendReactionOrComment(emoji, true)}
-                        className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/30 active:scale-125 transition-all flex items-center justify-center text-lg"
-                      >
-                        {emoji}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        handleSendReactionOrComment(replyText, false);
-                      }}
-                      className="flex-1 flex items-center gap-2 px-3.5 py-2 rounded-full border border-white/35 bg-black/40"
-                    >
-                      <input
-                        type="text"
-                        placeholder="Comment on story..."
-                        value={replyText}
-                        onChange={(e) => setReplyText(e.target.value)}
-                        className="flex-1 bg-transparent text-xs text-white placeholder:text-white/60 focus:outline-none"
-                      />
-                      {replyText.trim() && (
-                        <button
-                          type="submit"
-                          disabled={sendingReply}
-                          className="text-ig-blue font-semibold text-xs"
-                        >
-                          <Send className="w-4 h-4" />
-                        </button>
-                      )}
-                    </form>
-
-                    <button
-                      type="button"
-                      onClick={handleToggleStoryLike}
-                      className="flex items-center gap-1 px-2.5 py-2 rounded-full bg-white/15 active:scale-125 transition-transform"
-                    >
-                      <Heart
-                        className={`w-5 h-5 ${
-                          isStoryLiked
-                            ? 'text-ig-red fill-ig-red'
-                            : 'text-white'
-                        }`}
-                      />
-                      {storyLikeCount > 0 && (
-                        <span className="text-xs font-semibold">
-                          {storyLikeCount}
-                        </span>
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={openStoryComments}
-                      className="flex items-center gap-1 px-2.5 py-2 rounded-full bg-white/15"
-                    >
-                      <MessageCircle className="w-5 h-5" />
-                      {storyCommentCount > 0 && (
-                        <span className="text-xs font-semibold">
-                          {storyCommentCount}
-                        </span>
-                      )}
-                    </button>
-                  </div>
-                </>
               )}
             </div>
 
-            {/* WhatsApp-Style Viewers & Likers Popup (Green Heart next to Likers) */}
-            {viewersDrawerOpen && (
+            {/* OWN STORY "ACTIVITY" BOTTOM-SHEET ("Who viewed your story" + Heart Badge on Likers) */}
+            {activityDrawerOpen && (
               <div
-                onClick={() => setViewersDrawerOpen(false)}
-                className="absolute inset-0 z-30 bg-black/65 flex items-end"
+                onClick={() => setActivityDrawerOpen(false)}
+                className="absolute inset-0 z-30 bg-black/70 flex items-end animate-fade-in"
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="w-full h-[62%] bg-white dark:bg-ig-surface text-black dark:text-white rounded-t-2xl flex flex-col overflow-hidden"
+                  className="w-full h-[68%] bg-[#12141f] text-white rounded-t-3xl border-t border-white/15 flex flex-col overflow-hidden animate-sheet-up"
                 >
-                  <div className="h-12 px-4 border-b border-ig-borderLight dark:border-ig-borderDark flex items-center justify-between shrink-0">
-                    <div className="flex items-center gap-2 text-xs font-bold">
-                      <Eye className="w-4 h-4 text-emerald-500" />
-                      <span>Seen by {mergedViewersList.length}</span>
-                      <span className="text-ig-mutedDark font-normal">
-                        • {storyLikeCount}{' '}
-                        {storyLikeCount === 1 ? 'like' : 'likes'}
-                      </span>
+                  {/* Top Thumbnail + Stats Header (Matches 1000076327.jpg) */}
+                  <div className="p-4 border-b border-white/10 flex items-center justify-between shrink-0">
+                    <div className="flex items-center gap-3">
+                      <div className="w-11 h-16 rounded-xl overflow-hidden bg-black border border-white/20">
+                        {activeStory.media_type === 'video' ? (
+                          <video
+                            src={activeStory.media_url}
+                            muted
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <img
+                            src={activeStory.media_url}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        )}
+                      </div>
+                      <div className="text-xs space-y-0.5">
+                        <p className="font-bold text-sm flex items-center gap-1.5">
+                          <Users className="w-4 h-4 text-ig-blue" />
+                          <span>{mergedViewersList.length}</span>
+                        </p>
+                        <p className="text-ig-mutedDark">
+                          {storyLikeCount} {storyLikeCount === 1 ? 'like' : 'likes'}
+                        </p>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setViewersDrawerOpen(false)}
-                    >
-                      <X className="w-5 h-5" />
-                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteStory(activeStory.id)}
+                        className="ig-tap p-2 rounded-full bg-white/10 text-ig-red"
+                        title="Delete story"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActivityDrawerOpen(false)}
+                        className="ig-tap p-2 rounded-full bg-white/10"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+                  {/* Who viewed your story list */}
+                  <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                    <h4 className="text-xs font-bold text-white/90">
+                      Who viewed your story
+                    </h4>
+
                     {mergedViewersList.length === 0 ? (
                       <div className="py-12 text-center space-y-1">
                         <p className="text-xs font-semibold">No views yet</p>
                         <p className="text-[11px] text-ig-mutedDark">
-                          Jab koi aapki story dekhega ya like karega, woh yahan
-                          dikhega.
+                          Jab koi aapki story dekhega ya like karega, woh yahan dikhega.
                         </p>
                       </div>
                     ) : (
                       mergedViewersList.map((viewer) => (
                         <div
                           key={viewer.id}
-                          className="flex items-center justify-between gap-3 p-2 rounded-xl bg-neutral-50 dark:bg-ig-elevated"
+                          className="flex items-center justify-between gap-3 py-1.5"
                         >
                           <Link
                             to={`/profile/${viewer.profile?.username}`}
                             onClick={closeViewer}
-                            className="flex items-center gap-2.5 min-w-0 flex-1"
+                            className="flex items-center gap-3 min-w-0 flex-1"
                           >
-                            <Avatar
-                              src={viewer.profile?.avatar_url}
-                              username={viewer.profile?.username}
-                              size="sm"
-                            />
-                            <div className="min-w-0 text-xs">
-                              <p className="font-semibold truncate">
-                                @{viewer.profile?.username || 'user'}
-                              </p>
-                              {viewer.profile?.full_name && (
-                                <p className="text-[11px] text-ig-mutedDark truncate">
-                                  {viewer.profile.full_name}
-                                </p>
+                            <div className="relative shrink-0">
+                              <Avatar
+                                src={viewer.profile?.avatar_url}
+                                username={viewer.profile?.username}
+                                size="sm"
+                              />
+                              {/* Pink/Red Heart Badge on Avatar Corner for Likers (Matches 1000076327.jpg) */}
+                              {viewer.liked && (
+                                <span
+                                  title="Liked your story"
+                                  className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-pink-600 ring-2 ring-[#12141f] flex items-center justify-center"
+                                >
+                                  <Heart className="w-2.5 h-2.5 text-white fill-white" />
+                                </span>
                               )}
+                            </div>
+
+                            <div className="min-w-0 text-xs">
+                              <p className="font-bold truncate">
+                                {viewer.profile?.full_name || viewer.profile?.username}
+                              </p>
+                              <p className="text-[11px] text-ig-mutedDark truncate">
+                                @{viewer.profile?.username}
+                              </p>
                             </div>
                           </Link>
 
-                          {/* WhatsApp-Style Green Heart Badge for Likers */}
                           {viewer.liked && (
-                            <span
-                              title="Liked your story"
-                              className="p-1.5 rounded-full bg-emerald-500/15 shrink-0"
-                            >
-                              <Heart className="w-4 h-4 text-emerald-500 fill-emerald-500" />
-                            </span>
+                            <Heart className="w-4 h-4 text-pink-500 fill-pink-500 shrink-0" />
                           )}
                         </div>
                       ))
@@ -1076,59 +1189,172 @@ export default function StoriesBar() {
               </div>
             )}
 
-            {/* Story Comments & Reactions Drawer */}
+            {/* STORY COMMENTS BOTTOM-SHEET (Matches 1000076335.jpg with Reply, Hide & Emoji Bar) */}
             {commentsDrawerOpen && (
               <div
                 onClick={() => setCommentsDrawerOpen(false)}
-                className="absolute inset-0 z-30 bg-black/65 flex items-end"
+                className="absolute inset-0 z-30 bg-black/70 flex items-end animate-fade-in"
               >
                 <div
                   onClick={(e) => e.stopPropagation()}
-                  className="w-full h-[58%] bg-white dark:bg-ig-surface text-black dark:text-white rounded-t-2xl flex flex-col overflow-hidden"
+                  className="w-full h-[68%] bg-[#12141f] text-white rounded-t-3xl border-t border-white/15 flex flex-col overflow-hidden animate-sheet-up"
                 >
-                  <div className="h-11 px-4 border-b border-ig-borderLight dark:border-ig-borderDark flex items-center justify-between">
-                    <span className="text-xs font-semibold">
-                      Story Reactions & Comments ({storyComments.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setCommentsDrawerOpen(false)}
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+                  <div className="pt-2.5 pb-2 px-4 border-b border-white/10 shrink-0">
+                    <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-2" />
+                    <div className="flex items-center justify-between">
+                      <span className="w-5" />
+                      <span className="text-xs font-bold">Story Comments</span>
+                      <button
+                        type="button"
+                        onClick={() => setCommentsDrawerOpen(false)}
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                  <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
                     {loadingComments ? (
                       <div className="py-10 flex justify-center">
                         <Loader2 className="w-5 h-5 animate-spin text-ig-blue" />
                       </div>
-                    ) : storyComments.length === 0 ? (
+                    ) : rootStoryComments.length === 0 ? (
                       <p className="py-10 text-center text-xs text-ig-mutedDark">
-                        No reactions or comments yet.
+                        No comments yet. Add one below!
                       </p>
                     ) : (
-                      storyComments.map((c) => (
-                        <div
-                          key={c.id}
-                          className="flex items-center gap-2.5 text-xs"
-                        >
-                          <Avatar
-                            src={c.profiles?.avatar_url}
-                            username={c.profiles?.username}
-                            size="xs"
-                          />
-                          <div className="flex-1">
-                            <span className="font-semibold mr-1.5">
-                              {c.profiles?.username}
-                            </span>
-                            <span className={c.is_reaction ? 'text-lg' : ''}>
-                              {c.content}
-                            </span>
+                      rootStoryComments.map((c) => {
+                        const replies = storyRepliesMap.get(c.id) || [];
+                        return (
+                          <div key={c.id} className="space-y-2">
+                            <div className="flex items-start gap-2.5 text-xs">
+                              <Avatar
+                                src={c.profiles?.avatar_url}
+                                username={c.profiles?.username}
+                                size="sm"
+                              />
+                              <div className="flex-1 min-w-0">
+                                <p className="font-bold">{c.profiles?.username}</p>
+                                <p className="mt-0.5 break-words text-sm">{c.content}</p>
+                                <div className="flex items-center gap-4 mt-1 text-[11px] font-semibold text-ig-mutedDark">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReplyingToComment({
+                                        parentId: c.id,
+                                        username: c.profiles?.username,
+                                      });
+                                      setReplyText(`@${c.profiles?.username} `);
+                                      setTimeout(() => commentInputRef.current?.focus(), 60);
+                                    }}
+                                    className="hover:text-white"
+                                  >
+                                    Reply
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setHiddenCommentIds((prev) => new Set(prev).add(c.id))
+                                    }
+                                    className="hover:text-white"
+                                  >
+                                    Hide
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+
+                            {replies.length > 0 && (
+                              <div className="pl-10 space-y-2">
+                                {replies.map((rep) => (
+                                  <div key={rep.id} className="flex items-start gap-2 text-xs">
+                                    <Avatar
+                                      src={rep.profiles?.avatar_url}
+                                      username={rep.profiles?.username}
+                                      size="xs"
+                                    />
+                                    <div className="flex-1">
+                                      <span className="font-bold mr-1.5">
+                                        {rep.profiles?.username}
+                                      </span>
+                                      <span>{rep.content}</span>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
+                  </div>
+
+                  {replyingToComment && (
+                    <div className="px-4 py-1.5 bg-white/10 flex items-center justify-between text-xs text-ig-mutedDark">
+                      <span>
+                        Replying to{' '}
+                        <strong className="text-ig-blue">
+                          @{replyingToComment.username}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReplyingToComment(null);
+                          setReplyText('');
+                        }}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Quick Emoji Bar + Comment Input (Matches 1000076335.jpg) */}
+                  <div className="p-3 border-t border-white/10 bg-[#0d0f18] space-y-2.5 shrink-0">
+                    <div className="flex items-center justify-between px-1">
+                      {STORY_QUICK_EMOJIS.map((em) => (
+                        <button
+                          key={em}
+                          type="button"
+                          onClick={() => {
+                            setReplyText((prev) => prev + em);
+                            commentInputRef.current?.focus();
+                          }}
+                          className="ig-tap text-xl leading-none"
+                        >
+                          {em}
+                        </button>
+                      ))}
+                    </div>
+
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        handleSendStoryComment(replyText, false);
+                      }}
+                      className="flex items-center gap-2.5"
+                    >
+                      <Avatar src={profile?.avatar_url} username={profile?.username} size="sm" />
+                      <div className="flex-1 flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/10">
+                        <input
+                          ref={commentInputRef}
+                          type="text"
+                          placeholder="Add a comment or @mention friends..."
+                          value={replyText}
+                          onChange={(e) => setReplyText(e.target.value)}
+                          className="flex-1 bg-transparent text-xs text-white focus:outline-none"
+                        />
+                        {replyText.trim() && (
+                          <button
+                            type="submit"
+                            disabled={sendingReply}
+                            className="ig-tap text-ig-blue font-bold text-xs"
+                          >
+                            Post
+                          </button>
+                        )}
+                      </div>
+                    </form>
                   </div>
                 </div>
               </div>

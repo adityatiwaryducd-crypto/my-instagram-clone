@@ -185,32 +185,39 @@ export default function NotesBar() {
     setViewingNote((prev) => (prev ? updateLikes(prev) : null));
 
     if (liked) {
-      await supabase
-        .from('note_likes')
-        .delete()
-        .match({ note_id: note.id, user_id: user.id });
+      await supabase.from('note_likes').delete().match({ note_id: note.id, user_id: user.id });
     } else {
-      await supabase
-        .from('note_likes')
-        .insert({ note_id: note.id, user_id: user.id });
+      await supabase.from('note_likes').insert({ note_id: note.id, user_id: user.id });
     }
   };
 
+  // Send Note Reply directly to 1-on-1 Chat (with "Replied to your note" card) AND Notifications
   const handleSendNoteReply = async (text) => {
     const clean = text.trim();
     if (!clean || !viewingNote || !user) return;
 
-    const notePreview = viewingNote.content || viewingNote.song_title || 'Note';
-    const { error } = await supabase.from('messages').insert({
-      sender_id: user.id,
-      receiver_id: viewingNote.user_id,
-      content: `Replied to note ("${notePreview}"): ${clean}`,
-    });
+    const notePreviewText = viewingNote.content || '';
+    const [msgRes] = await Promise.all([
+      supabase.from('messages').insert({
+        sender_id: user.id,
+        receiver_id: viewingNote.user_id,
+        content: clean,
+        note_preview: notePreviewText || null,
+        note_song_title: viewingNote.song_title || null,
+        note_song_artist: viewingNote.song_artist || null,
+      }),
+      supabase.from('note_replies').insert({
+        note_id: viewingNote.id,
+        note_owner_id: viewingNote.user_id,
+        sender_id: user.id,
+        content: clean,
+      }),
+    ]);
 
-    if (error) {
-      toast.error('Could not send reaction.');
+    if (msgRes.error) {
+      toast.error(msgRes.error.message || 'Could not send note reply.');
     } else {
-      toast.success(`Sent "${clean}" to @${viewingNote.profiles?.username}`);
+      toast.success(`Replied to @${viewingNote.profiles?.username}'s note!`);
       stopAudio();
       setViewingNote(null);
     }
@@ -260,20 +267,19 @@ export default function NotesBar() {
   const myNoteLikers = myNote?.note_likes || [];
 
   return (
-    <div className="border-b border-ig-borderLight dark:border-ig-borderDark pb-3 mb-2">
+    <div className="border-b border-ig-borderLight dark:border-white/10 pb-3 mb-2">
       <div className="flex items-end gap-4 overflow-x-auto no-scrollbar pt-7 px-3">
         <button
           type="button"
           onClick={openMyNoteModal}
-          className="relative flex flex-col items-center shrink-0"
+          className="ig-tap relative flex flex-col items-center shrink-0"
         >
-          <div className="absolute -top-6 z-10 max-w-[96px] px-2.5 py-1 rounded-2xl bg-neutral-100 dark:bg-ig-elevated border border-ig-borderLight dark:border-ig-borderDark shadow-xs text-[10px] leading-tight text-left">
+          <div className="absolute -top-6 z-10 max-w-[96px] px-2.5 py-1 rounded-2xl bg-neutral-100 dark:bg-ig-elevated border border-ig-borderLight dark:border-white/10 shadow-xs text-[10px] leading-tight text-left">
             {myNote ? (
               <div className="space-y-0.5">
                 {myNote.song_title && (
                   <p className="font-semibold text-ig-blue flex items-center gap-0.5 truncate">
-                    <Music2 className="w-2.5 h-2.5 shrink-0" />{' '}
-                    {myNote.song_title}
+                    <Music2 className="w-2.5 h-2.5 shrink-0" /> {myNote.song_title}
                   </p>
                 )}
                 {myNote.content && <p className="truncate">{myNote.content}</p>}
@@ -284,11 +290,7 @@ export default function NotesBar() {
           </div>
 
           <div className="relative">
-            <Avatar
-              src={profile?.avatar_url}
-              username={profile?.username}
-              size="lg"
-            />
+            <Avatar src={profile?.avatar_url} username={profile?.username} size="lg" />
             <span className="absolute bottom-0 right-0 w-5 h-5 rounded-full bg-ig-blue text-white border-2 border-white dark:border-black flex items-center justify-center">
               <Plus className="w-3 h-3 stroke-[3]" />
             </span>
@@ -303,9 +305,9 @@ export default function NotesBar() {
             key={n.id}
             type="button"
             onClick={() => openOtherNoteModal(n)}
-            className="relative flex flex-col items-center shrink-0"
+            className="ig-tap relative flex flex-col items-center shrink-0"
           >
-            <div className="absolute -top-6 z-10 max-w-[100px] px-2.5 py-1 rounded-2xl bg-neutral-100 dark:bg-ig-elevated border border-ig-borderLight dark:border-ig-borderDark shadow-xs text-[10px] leading-tight text-left">
+            <div className="absolute -top-6 z-10 max-w-[100px] px-2.5 py-1 rounded-2xl bg-neutral-100 dark:bg-ig-elevated border border-ig-borderLight dark:border-white/10 shadow-xs text-[10px] leading-tight text-left">
               {n.song_title && (
                 <p className="font-semibold text-ig-blue flex items-center gap-0.5 truncate">
                   <Music2 className="w-2.5 h-2.5 shrink-0" /> {n.song_title}
@@ -334,11 +336,11 @@ export default function NotesBar() {
             stopAudio();
             setViewingNote(null);
           }}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-ig-surface rounded-2xl border border-ig-borderLight dark:border-ig-borderDark p-4 space-y-4"
+            className="w-full max-w-sm bg-white dark:bg-[#12141f] rounded-3xl border border-ig-borderLight dark:border-white/15 p-4 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -357,13 +359,14 @@ export default function NotesBar() {
                   stopAudio();
                   setViewingNote(null);
                 }}
+                className="ig-tap"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {viewingNote.content && (
-              <p className="p-3 rounded-2xl bg-neutral-100 dark:bg-ig-elevated text-sm text-center">
+              <p className="p-3 rounded-2xl bg-neutral-100 dark:bg-white/5 text-sm text-center">
                 {viewingNote.content}
               </p>
             )}
@@ -379,7 +382,7 @@ export default function NotesBar() {
                 <button
                   type="button"
                   onClick={() => toggleAudioPlay(viewingNote.song_url)}
-                  className="p-1.5 rounded-full bg-ig-blue text-white"
+                  className="ig-tap p-1.5 rounded-full bg-ig-blue text-white"
                 >
                   {previewPlayingUrl === viewingNote.song_url ? (
                     <Pause className="w-3.5 h-3.5" />
@@ -397,7 +400,7 @@ export default function NotesBar() {
                     key={em}
                     type="button"
                     onClick={() => handleSendNoteReply(em)}
-                    className="w-9 h-9 rounded-full bg-neutral-100 dark:bg-ig-elevated hover:scale-110 transition-transform text-base"
+                    className="ig-tap w-9 h-9 rounded-full bg-neutral-100 dark:bg-white/10 text-base"
                   >
                     {em}
                   </button>
@@ -407,13 +410,11 @@ export default function NotesBar() {
               <button
                 type="button"
                 onClick={() => handleToggleNoteLike(viewingNote)}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-ig-elevated text-xs font-semibold"
+                className="ig-tap flex items-center gap-1 px-3 py-1.5 rounded-full bg-neutral-100 dark:bg-white/10 text-xs font-semibold"
               >
                 <Heart
                   className={`w-4 h-4 ${
-                    (viewingNote.note_likes || []).some(
-                      (l) => l.user_id === user?.id
-                    )
+                    (viewingNote.note_likes || []).some((l) => l.user_id === user?.id)
                       ? 'text-ig-red fill-ig-red'
                       : ''
                   }`}
@@ -427,7 +428,7 @@ export default function NotesBar() {
                 e.preventDefault();
                 handleSendNoteReply(noteReplyText);
               }}
-              className="flex items-center gap-2 pt-2 border-t border-ig-borderLight dark:border-ig-borderDark"
+              className="flex items-center gap-2 pt-2 border-t border-ig-borderLight dark:border-white/10"
             >
               <input
                 type="text"
@@ -439,7 +440,7 @@ export default function NotesBar() {
               <button
                 type="submit"
                 disabled={!noteReplyText.trim()}
-                className="text-ig-blue disabled:opacity-40"
+                className="ig-tap text-ig-blue disabled:opacity-40"
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -448,11 +449,11 @@ export default function NotesBar() {
         </div>
       )}
 
-      {/* Create / View Own Note Modal (with Liked-By Users + Red Heart List) */}
+      {/* Create / View Own Note Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white dark:bg-ig-surface rounded-2xl border border-ig-borderLight dark:border-ig-borderDark overflow-hidden">
-            <div className="h-12 px-4 border-b border-ig-borderLight dark:border-ig-borderDark flex items-center justify-between">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="w-full max-w-sm bg-white dark:bg-[#12141f] rounded-3xl border border-ig-borderLight dark:border-white/15 overflow-hidden shadow-2xl">
+            <div className="h-12 px-4 border-b border-ig-borderLight dark:border-white/10 flex items-center justify-between">
               <button
                 type="button"
                 onClick={() => {
@@ -477,7 +478,7 @@ export default function NotesBar() {
 
             <div className="p-4 space-y-4 max-h-[82vh] overflow-y-auto">
               <div className="flex flex-col items-center pt-1">
-                <div className="w-full max-w-[240px] p-3 rounded-2xl bg-neutral-100 dark:bg-ig-elevated border border-ig-borderLight dark:border-ig-borderDark mb-3">
+                <div className="w-full max-w-[240px] p-3 rounded-2xl bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 mb-3">
                   <input
                     type="text"
                     maxLength={60}
@@ -490,11 +491,7 @@ export default function NotesBar() {
                     {noteText.length}/60
                   </p>
                 </div>
-                <Avatar
-                  src={profile?.avatar_url}
-                  username={profile?.username}
-                  size="lg"
-                />
+                <Avatar src={profile?.avatar_url} username={profile?.username} size="lg" />
               </div>
 
               {selectedSong ? (
@@ -508,9 +505,7 @@ export default function NotesBar() {
                       />
                     )}
                     <div className="min-w-0 text-xs">
-                      <p className="font-semibold truncate">
-                        {selectedSong.title}
-                      </p>
+                      <p className="font-semibold truncate">{selectedSong.title}</p>
                       <p className="text-[11px] text-ig-mutedDark truncate">
                         {selectedSong.artist}
                       </p>
@@ -544,7 +539,7 @@ export default function NotesBar() {
                 <button
                   type="button"
                   onClick={() => setSongSearchOpen((o) => !o)}
-                  className="w-full py-2.5 px-3 rounded-xl border border-ig-borderLight dark:border-ig-borderDark flex items-center justify-center gap-2 text-xs font-semibold hover:bg-neutral-50 dark:hover:bg-neutral-900"
+                  className="ig-tap w-full py-2.5 px-3 rounded-xl border border-ig-borderLight dark:border-white/15 flex items-center justify-center gap-2 text-xs font-semibold hover:bg-neutral-50 dark:hover:bg-white/5"
                 >
                   <Music2 className="w-4 h-4 text-ig-blue" />
                   <span>Add Music (Bollywood / Hindi / English)</span>
@@ -552,7 +547,7 @@ export default function NotesBar() {
               )}
 
               {songSearchOpen && (
-                <div className="space-y-2 border-t border-ig-borderLight dark:border-ig-borderDark pt-3">
+                <div className="space-y-2 border-t border-ig-borderLight dark:border-white/10 pt-3">
                   <div className="relative">
                     <Search className="w-4 h-4 text-ig-mutedDark absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
@@ -560,7 +555,7 @@ export default function NotesBar() {
                       placeholder="Search song..."
                       value={songQuery}
                       onChange={(e) => setSongQuery(e.target.value)}
-                      className="w-full pl-9 pr-3 py-2 rounded-lg text-xs bg-neutral-100 dark:bg-ig-elevated focus:outline-none"
+                      className="w-full pl-9 pr-3 py-2 rounded-lg text-xs bg-neutral-100 dark:bg-white/5 focus:outline-none"
                     />
                   </div>
 
@@ -573,7 +568,7 @@ export default function NotesBar() {
                       songResults.map((song) => (
                         <div
                           key={song.id}
-                          className="p-2 rounded-lg hover:bg-neutral-100 dark:hover:bg-ig-elevated flex items-center justify-between gap-2"
+                          className="p-2 rounded-lg hover:bg-neutral-100 dark:hover:bg-white/5 flex items-center justify-between gap-2"
                         >
                           <button
                             type="button"
@@ -590,9 +585,7 @@ export default function NotesBar() {
                               className="w-9 h-9 rounded-md object-cover shrink-0"
                             />
                             <div className="min-w-0 text-xs">
-                              <p className="font-semibold truncate">
-                                {song.title}
-                              </p>
+                              <p className="font-semibold truncate">{song.title}</p>
                               <p className="text-[11px] text-ig-mutedDark truncate">
                                 {song.artist}
                               </p>
@@ -601,7 +594,7 @@ export default function NotesBar() {
                           <button
                             type="button"
                             onClick={() => toggleAudioPlay(song.previewUrl)}
-                            className="p-1.5 rounded-full border border-ig-borderLight dark:border-ig-borderDark"
+                            className="p-1.5 rounded-full border border-ig-borderLight dark:border-white/15"
                           >
                             {previewPlayingUrl === song.previewUrl ? (
                               <Pause className="w-3.5 h-3.5 text-ig-blue" />
@@ -616,9 +609,8 @@ export default function NotesBar() {
                 </div>
               )}
 
-              {/* WhatsApp-Style "Liked by" Users List with Red Heart */}
               {myNote && (
-                <div className="pt-3 border-t border-ig-borderLight dark:border-ig-borderDark space-y-2.5">
+                <div className="pt-3 border-t border-ig-borderLight dark:border-white/10 space-y-2.5">
                   <div className="flex items-center justify-between text-xs font-semibold">
                     <span className="flex items-center gap-1.5">
                       <Heart className="w-4 h-4 text-ig-red fill-ig-red" />
@@ -630,7 +622,7 @@ export default function NotesBar() {
                   </div>
 
                   {myNoteLikers.length === 0 ? (
-                    <p className="py-3 text-center text-[11px] text-ig-mutedDark bg-neutral-50 dark:bg-ig-elevated rounded-xl">
+                    <p className="py-3 text-center text-[11px] text-ig-mutedDark bg-neutral-50 dark:bg-white/5 rounded-xl">
                       Abhi tak kisi ne aapke note ko like nahi kiya hai.
                     </p>
                   ) : (
@@ -640,7 +632,7 @@ export default function NotesBar() {
                         return (
                           <div
                             key={like.user_id}
-                            className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-neutral-50 dark:bg-ig-elevated"
+                            className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-neutral-50 dark:bg-white/5"
                           >
                             <Link
                               to={`/profile/${liker.username}`}
