@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   Camera,
   Check,
+  Copy,
   CornerUpLeft,
   Download,
   Film,
@@ -15,9 +16,9 @@ import {
   Palette,
   Pencil,
   Play,
+  Plus,
   Search,
   Send,
-  Smile,
   Trash2,
   X,
 } from 'lucide-react';
@@ -28,7 +29,11 @@ import { supabase, uploadMediaToBucket } from '../lib/supabase';
 import Avatar from '../components/Avatar';
 import NotesBar from '../components/NotesBar';
 
-const MESSAGE_REACTIONS = ['👍', '❤️', '😂', '😮', '😢'];
+const QUICK_REACTIONS = ['❤️', '😂', '😮', '😢', '😡', '👍'];
+const EXTRA_REACTIONS = [
+  '🔥', '🥰', '😍', '👏', '🙌', '💯', '🎉', '🙏',
+  '😭', '🤯', '🥳', '😎', '🤝', '✨', '💔', '👌',
+];
 
 export const CHAT_THEMES = [
   {
@@ -108,6 +113,14 @@ function formatMessageSeenTime(seenAtStr, createdAtStr) {
   return `Seen ${Math.floor(diffSec / 86400)}d ago`;
 }
 
+function formatMsgTime(createdAtStr) {
+  if (!createdAtStr) return '';
+  return new Date(createdAtStr).toLocaleTimeString([], {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
 export default function DirectMessagesPage() {
   const { user, profile } = useAuth();
   const { appTheme, appCustomBgUrl } = useTheme();
@@ -118,6 +131,7 @@ export default function DirectMessagesPage() {
   const chatBgInputRef = useRef(null);
   const chatChannelRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  const longPressTimerRef = useRef(null);
 
   const [users, setUsers] = useState([]);
   const [storyUserIds, setStoryUserIds] = useState(new Set());
@@ -137,10 +151,11 @@ export default function DirectMessagesPage() {
   const [partnerTyping, setPartnerTyping] = useState(false);
   const [partnerLastSeen, setPartnerLastSeen] = useState(null);
 
-  // Reply, Edit, Reaction, Full-Screen Media Viewer & Per-Chat Theme states
+  // Reply, Edit, Long-Press Context Menu, Full-Screen Media & Per-Chat Theme
   const [replyingTo, setReplyingTo] = useState(null);
   const [editingMessage, setEditingMessage] = useState(null);
-  const [reactionPickerMsgId, setReactionPickerMsgId] = useState(null);
+  const [longPressMsg, setLongPressMsg] = useState(null);
+  const [showAllEmojis, setShowAllEmojis] = useState(false);
   const [playingSharedReel, setPlayingSharedReel] = useState(null);
   const [fullScreenMedia, setFullScreenMedia] = useState(null);
   const [chatThemeId, setChatThemeId] = useState('default');
@@ -235,7 +250,6 @@ export default function DirectMessagesPage() {
     return () => clearInterval(timer);
   }, [activePartner?.id]);
 
-  // Helper to apply saved theme value (either theme id or 'img:<url>')
   const applyRawThemeValue = (val) => {
     if (!val || val === 'default') {
       setChatThemeId('default');
@@ -249,7 +263,6 @@ export default function DirectMessagesPage() {
     }
   };
 
-  // Load & sync Per-Chat Theme safely
   useEffect(() => {
     if (!user?.id || !activePartner?.id) {
       applyRawThemeValue('default');
@@ -430,7 +443,8 @@ export default function DirectMessagesPage() {
     setReplyingTo(null);
     setEditingMessage(null);
     setDraft('');
-    setReactionPickerMsgId(null);
+    setLongPressMsg(null);
+    setShowAllEmojis(false);
     loadConversation();
   }, [loadConversation]);
 
@@ -487,6 +501,16 @@ export default function DirectMessagesPage() {
           setMessages((prev) =>
             prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m))
           );
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'messages' },
+        (payload) => {
+          const deletedId = payload.old?.id;
+          if (deletedId) {
+            setMessages((prev) => prev.filter((m) => m.id !== deletedId));
+          }
         }
       )
       .subscribe();
@@ -648,12 +672,54 @@ export default function DirectMessagesPage() {
   };
 
   const handleToggleReaction = async (msg, emoji) => {
-    setReactionPickerMsgId(null);
+    setLongPressMsg(null);
+    setShowAllEmojis(false);
     const nextReaction = msg.reaction === emoji ? null : emoji;
     setMessages((prev) =>
       prev.map((m) => (m.id === msg.id ? { ...m, reaction: nextReaction } : m))
     );
     await supabase.from('messages').update({ reaction: nextReaction }).eq('id', msg.id);
+  };
+
+  const handleCopyMessage = async (msg) => {
+    setLongPressMsg(null);
+    setShowAllEmojis(false);
+    try {
+      await navigator.clipboard.writeText(msg.content || msg.media_url || '');
+      toast.success('Copied');
+    } catch {
+      toast.error('Could not copy');
+    }
+  };
+
+  const handleUnsendMessage = async (msg) => {
+    setLongPressMsg(null);
+    setShowAllEmojis(false);
+    if (!msg || String(msg.id).startsWith('temp-')) return;
+
+    const prev = messages;
+    setMessages((list) => list.filter((m) => m.id !== msg.id));
+
+    const { error } = await supabase.from('messages').delete().eq('id', msg.id);
+    if (error) {
+      setMessages(prev);
+      toast.error(error.message || 'Could not unsend message.');
+    } else {
+      toast.success('Message unsent');
+    }
+  };
+
+  // Long-press touch/pointer handlers (opens Instagram-style popup after 450ms hold)
+  const startLongPress = (msg) => {
+    clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => {
+      setShowAllEmojis(false);
+      setLongPressMsg(msg);
+    }, 450);
+  };
+
+  const cancelLongPress = () => {
+    clearTimeout(longPressTimerRef.current);
   };
 
   const filteredUsers = users.filter((u) => {
@@ -891,7 +957,7 @@ export default function DirectMessagesPage() {
                 <div className="py-16 text-center space-y-1.5">
                   <p className="text-base font-semibold">Say hi to @{activePartner.username} 👋</p>
                   <p className="text-xs opacity-70">
-                    Send messages, camera shots, note replies & reels in real time.
+                    Press & hold any message to react, reply, copy, or unsend.
                   </p>
                 </div>
               ) : (
@@ -911,7 +977,18 @@ export default function DirectMessagesPage() {
                   return (
                     <div
                       key={m.id}
-                      className={`group flex flex-col ${isMine ? 'items-end' : 'items-start'} gap-1`}
+                      onTouchStart={() => startLongPress(m)}
+                      onTouchEnd={cancelLongPress}
+                      onTouchMove={cancelLongPress}
+                      onMouseDown={() => startLongPress(m)}
+                      onMouseUp={cancelLongPress}
+                      onMouseLeave={cancelLongPress}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setShowAllEmojis(false);
+                        setLongPressMsg(m);
+                      }}
+                      className={`group flex flex-col ${isMine ? 'items-end' : 'items-start'} gap-1 select-none`}
                     >
                       {m.reply_to_text && (
                         <div
@@ -1075,66 +1152,21 @@ export default function DirectMessagesPage() {
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-                            {isMine && !String(m.id).startsWith('temp-') && (
-                              <button
-                                type="button"
-                                title="Edit message"
-                                onClick={() => {
-                                  setReplyingTo(null);
-                                  setEditingMessage(m);
-                                  setDraft(m.content);
-                                }}
-                                className="ig-tap p-1.5 rounded-full hover:bg-white/15 opacity-75"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-
+                          {/* Keep Pencil Edit icon right next to user's own message as requested */}
+                          {isMine && !String(m.id).startsWith('temp-') && (
                             <button
                               type="button"
-                              title="Reply"
+                              title="Edit message"
                               onClick={() => {
-                                setEditingMessage(null);
-                                setReplyingTo({
-                                  id: m.id,
-                                  text: m.content,
-                                  senderName: isMine
-                                    ? profile?.username
-                                    : activePartner.username,
-                                });
+                                setReplyingTo(null);
+                                setEditingMessage(m);
+                                setDraft(m.content);
                               }}
-                              className="ig-tap p-1.5 rounded-full hover:bg-white/15 opacity-75"
+                              className="ig-tap p-1.5 rounded-full hover:bg-white/15 opacity-70 hover:opacity-100"
                             >
-                              <CornerUpLeft className="w-3.5 h-3.5" />
+                              <Pencil className="w-3.5 h-3.5" />
                             </button>
-
-                            <button
-                              type="button"
-                              title="React"
-                              onClick={() =>
-                                setReactionPickerMsgId((id) => (id === m.id ? null : m.id))
-                              }
-                              className="ig-tap p-1.5 rounded-full hover:bg-white/15 opacity-75"
-                            >
-                              <Smile className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-
-                      {reactionPickerMsgId === m.id && (
-                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-[#181b26] text-black dark:text-white border border-white/15 shadow-lg">
-                          {MESSAGE_REACTIONS.map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => handleToggleReaction(m, em)}
-                              className="ig-tap text-base"
-                            >
-                              {em}
-                            </button>
-                          ))}
+                          )}
                         </div>
                       )}
 
@@ -1142,7 +1174,7 @@ export default function DirectMessagesPage() {
                         <button
                           type="button"
                           onClick={() => handleToggleReaction(m, m.reaction)}
-                          className="ig-tap -mt-1 px-2.5 py-0.5 rounded-full bg-black/25 border border-white/15 text-sm shadow-xs"
+                          className="ig-tap -mt-1 px-2.5 py-0.5 rounded-full bg-black/30 border border-white/15 text-sm shadow-xs"
                         >
                           {m.reaction}
                         </button>
@@ -1275,6 +1307,127 @@ export default function DirectMessagesPage() {
         )}
       </div>
 
+      {/* Instagram-Style Long-Press Message Overlay (Emoji Bar + '+' More Emojis + Reply / Copy / Unsend) */}
+      {longPressMsg && (
+        <div
+          onClick={() => {
+            setLongPressMsg(null);
+            setShowAllEmojis(false);
+          }}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex flex-col items-center justify-center p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xs flex flex-col items-center space-y-3"
+          >
+            {/* Emoji Reaction Pill + '+' Expand Button */}
+            <div className="px-3 py-2 rounded-full bg-[#222530] border border-white/15 shadow-2xl flex items-center gap-2">
+              {QUICK_REACTIONS.map((em) => (
+                <button
+                  key={em}
+                  type="button"
+                  onClick={() => handleToggleReaction(longPressMsg, em)}
+                  className="ig-tap text-2xl hover:scale-125 transition-transform"
+                >
+                  {em}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setShowAllEmojis((s) => !s)}
+                title="More emojis"
+                className="ig-tap w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Expanded Emoji Drawer when '+' is clicked */}
+            {showAllEmojis && (
+              <div className="w-full p-3 rounded-3xl bg-[#222530] border border-white/15 grid grid-cols-8 gap-1.5 shadow-2xl">
+                {EXTRA_REACTIONS.map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => handleToggleReaction(longPressMsg, em)}
+                    className="ig-tap text-xl p-1 hover:scale-125 transition-transform"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Selected Message Preview Bubble */}
+            {longPressMsg.content && (
+              <div
+                style={
+                  longPressMsg.sender_id === user?.id
+                    ? { background: effectiveMyBubble }
+                    : undefined
+                }
+                className={`px-4 py-2.5 rounded-2xl text-[15px] max-w-full break-words shadow-lg ${
+                  longPressMsg.sender_id === user?.id
+                    ? 'text-white'
+                    : 'bg-[#262936] text-white'
+                }`}
+              >
+                {longPressMsg.content}
+              </div>
+            )}
+
+            {/* Action Menu Card: Time + Reply + Copy + Unsend */}
+            <div className="w-60 rounded-3xl bg-[#222530] border border-white/15 text-white overflow-hidden shadow-2xl divide-y divide-white/10">
+              <div className="px-4 py-2 text-[11px] font-semibold text-white/60 uppercase tracking-wider">
+                {formatMsgTime(longPressMsg.created_at)}
+                {longPressMsg.is_edited ? ' • EDITED' : ''}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const target = longPressMsg;
+                  setLongPressMsg(null);
+                  setEditingMessage(null);
+                  setReplyingTo({
+                    id: target.id,
+                    text: target.content || 'Media',
+                    senderName:
+                      target.sender_id === user?.id
+                        ? profile?.username
+                        : activePartner?.username,
+                  });
+                }}
+                className="w-full px-4 py-3 text-sm font-medium flex items-center justify-between hover:bg-white/10"
+              >
+                <span>Reply</span>
+                <CornerUpLeft className="w-4 h-4 text-white/80" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleCopyMessage(longPressMsg)}
+                className="w-full px-4 py-3 text-sm font-medium flex items-center justify-between hover:bg-white/10"
+              >
+                <span>Copy</span>
+                <Copy className="w-4 h-4 text-white/80" />
+              </button>
+
+              {longPressMsg.sender_id === user?.id && (
+                <button
+                  type="button"
+                  onClick={() => handleUnsendMessage(longPressMsg)}
+                  className="w-full px-4 py-3 text-sm font-semibold text-ig-red flex items-center justify-between hover:bg-ig-red/15"
+                >
+                  <span>Unsend</span>
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Full-Screen Photo / Video Lightbox + Download Modal */}
       {fullScreenMedia && (
         <div
@@ -1352,7 +1505,6 @@ export default function DirectMessagesPage() {
               </button>
             </div>
 
-            {/* Pick Custom Chat Wallpaper from Phone Gallery */}
             <input
               ref={chatBgInputRef}
               type="file"
