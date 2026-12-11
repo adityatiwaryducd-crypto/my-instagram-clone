@@ -39,6 +39,7 @@ export default function Avatar({
 
   const [storyGroup, setStoryGroup] = useState(null);
   const [storyIndex, setStoryIndex] = useState(0);
+  const [storyProgress, setStoryProgress] = useState(0);
   const [checkingStory, setCheckingStory] = useState(false);
 
   // Own story Activity / Viewers sheet state
@@ -61,7 +62,6 @@ export default function Avatar({
   const activeStory = storyGroup?.stories?.[storyIndex];
   const isOwnStory = Boolean(activeStory && user?.id && activeStory.user_id === user.id);
 
-  // Load viewers & likes list for own story Activity sheet
   const loadStoryActivity = async (storyId) => {
     if (!storyId) return;
     setLoadingActivity(true);
@@ -111,7 +111,19 @@ export default function Avatar({
     }
   };
 
-  // Sync Story Audio & Record View
+  const closeStory = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = '';
+    }
+    setActivityOpen(false);
+    setStoryGroup(null);
+    setStoryIndex(0);
+    setStoryProgress(0);
+    setStoryReplyText('');
+  };
+
+  // Fixed-duration timer for Photo Stories + Auto-repeat song within that exact duration + Auto-advance/close
   useEffect(() => {
     if (!storyGroup || !activeStory) {
       if (audioRef.current) {
@@ -120,6 +132,8 @@ export default function Avatar({
       }
       return;
     }
+
+    setStoryProgress(0);
 
     if (activeStory.song_url) {
       if (!audioRef.current) audioRef.current = new Audio();
@@ -131,6 +145,7 @@ export default function Avatar({
 
       audio.currentTime = startAt;
       audio.ontimeupdate = () => {
+        // Repeats song seamlessly if photo/video is longer than 30s
         if (audio.currentTime >= startAt + clipLen) {
           audio.currentTime = startAt;
         }
@@ -154,21 +169,35 @@ export default function Avatar({
       }
     }
 
+    // For Photo stories: run exact fixed timer (e.g. 15s) then advance or close automatically!
+    let timerInterval = null;
+    if (activeStory.media_type !== 'video') {
+      const fixedSec = Math.max(5, Number(activeStory.video_end) || 15);
+      const totalMs = fixedSec * 1000;
+      const startedAt = Date.now();
+
+      timerInterval = setInterval(() => {
+        if (activityOpen) return;
+        const elapsed = Date.now() - startedAt;
+        const pct = Math.min(100, (elapsed / totalMs) * 100);
+        setStoryProgress(pct);
+
+        if (elapsed >= totalMs) {
+          clearInterval(timerInterval);
+          if (storyIndex + 1 < storyGroup.stories.length) {
+            setStoryIndex((i) => i + 1);
+          } else {
+            closeStory();
+          }
+        }
+      }, 60);
+    }
+
     return () => {
+      if (timerInterval) clearInterval(timerInterval);
       if (audioRef.current) audioRef.current.pause();
     };
-  }, [storyGroup, storyIndex, activeStory?.id]);
-
-  const closeStory = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.src = '';
-    }
-    setActivityOpen(false);
-    setStoryGroup(null);
-    setStoryIndex(0);
-    setStoryReplyText('');
-  };
+  }, [storyGroup, storyIndex, activeStory?.id, activityOpen]);
 
   const handleDeleteOwnStory = async () => {
     if (!activeStory?.id) return;
@@ -330,7 +359,6 @@ export default function Avatar({
       <div className="inline-flex shrink-0">{inner}</div>
     );
 
-  // Render Story Viewer via Portal directly on document.body to eliminate any small-box glitch
   const storyModalPortal =
     storyGroup && activeStory && typeof document !== 'undefined'
       ? createPortal(
@@ -346,18 +374,25 @@ export default function Avatar({
               {/* Top Progress Bars + User Header */}
               <div className="absolute top-0 inset-x-0 z-20 p-3.5 bg-gradient-to-b from-black/85 to-transparent space-y-2.5">
                 <div className="flex gap-1">
-                  {storyGroup.stories.map((s, idx) => (
-                    <div
-                      key={s.id}
-                      className="flex-1 h-1 rounded-full bg-white/30 overflow-hidden"
-                    >
+                  {storyGroup.stories.map((s, idx) => {
+                    const barWidth =
+                      idx < storyIndex
+                        ? '100%'
+                        : idx === storyIndex
+                        ? `${storyProgress}%`
+                        : '0%';
+                    return (
                       <div
-                        className={`h-full bg-white transition-all ${
-                          idx <= storyIndex ? 'w-full' : 'w-0'
-                        }`}
-                      />
-                    </div>
-                  ))}
+                        key={s.id}
+                        className="flex-1 h-1 rounded-full bg-white/30 overflow-hidden"
+                      >
+                        <div
+                          style={{ width: barWidth }}
+                          className="h-full bg-white transition-all duration-75"
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="flex items-center justify-between text-white">
@@ -409,6 +444,25 @@ export default function Avatar({
                     autoPlay
                     playsInline
                     muted={Boolean(activeStory.song_url)}
+                    onLoadedMetadata={(e) => {
+                      if (activeStory.video_start) {
+                        e.currentTarget.currentTime = Number(activeStory.video_start);
+                      }
+                    }}
+                    onTimeUpdate={(e) => {
+                      const vid = e.currentTarget;
+                      if (vid.duration > 0) {
+                        setStoryProgress(Math.min(100, (vid.currentTime / vid.duration) * 100));
+                      }
+                      const end = Number(activeStory.video_end);
+                      if (end > 0 && vid.currentTime >= end) {
+                        if (storyIndex + 1 < storyGroup.stories.length) {
+                          setStoryIndex((i) => i + 1);
+                        } else {
+                          closeStory();
+                        }
+                      }
+                    }}
                     onEnded={() => {
                       if (storyIndex + 1 < storyGroup.stories.length) {
                         setStoryIndex((i) => i + 1);
@@ -454,7 +508,7 @@ export default function Avatar({
                 />
               </div>
 
-              {/* Bottom Controls: Own Story = Activity Bar | Other's Story = Send message + Heart + Comment */}
+              {/* Bottom Controls */}
               {isOwnStory ? (
                 <div className="relative z-20 p-3.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex items-center justify-between text-white">
                   <button
@@ -528,7 +582,7 @@ export default function Avatar({
                 </form>
               )}
 
-              {/* Own Story "Who viewed your story" Bottom Sheet (Matches Instagram Screenshot) */}
+              {/* Own Story "Who viewed your story" Bottom Sheet */}
               {isOwnStory && activityOpen && (
                 <div
                   onClick={() => setActivityOpen(false)}

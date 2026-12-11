@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Check,
+  Clock,
   Loader2,
   Music2,
   Pause,
@@ -16,6 +17,8 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { supabase, uploadMediaToBucket } from '../lib/supabase';
 import Avatar from './Avatar';
+
+const PHOTO_DURATION_PRESETS = [5, 10, 15, 30, 45, 60];
 
 function formatSec(sec) {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -34,7 +37,7 @@ export default function StoriesBar() {
   const [storyUsers, setStoryUsers] = useState([]);
   const [myHasStory, setMyHasStory] = useState(false);
 
-  // Add Story Composer Modal states (Unlimited Video + Music)
+  // Add Story Composer Modal states
   const [composerOpen, setComposerOpen] = useState(false);
   const [file, setFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState('');
@@ -42,12 +45,15 @@ export default function StoriesBar() {
   const [caption, setCaption] = useState('');
   const [uploading, setUploading] = useState(false);
 
-  // Unlimited Video Range states
+  // Fixed Photo Duration state (default 15s for photos so it never plays infinitely)
+  const [photoDuration, setPhotoDuration] = useState(15);
+
+  // Video Range states
   const [videoDuration, setVideoDuration] = useState(0);
   const [videoStart, setVideoStart] = useState(0);
   const [videoEnd, setVideoEnd] = useState(0);
 
-  // Music Search states (up to 30s)
+  // Music Search states (up to 30s clip, repeats if photo/video > 30s)
   const [musicOpen, setMusicOpen] = useState(false);
   const [musicQuery, setMusicQuery] = useState('');
   const [tracks, setTracks] = useState([]);
@@ -145,9 +151,11 @@ export default function StoriesBar() {
     if (!picked) return;
 
     if (previewUrl) URL.revokeObjectURL(previewUrl);
+    const isVid = picked.type.startsWith('video/');
     setFile(picked);
     setPreviewUrl(URL.createObjectURL(picked));
-    setMediaType(picked.type.startsWith('video/') ? 'video' : 'image');
+    setMediaType(isVid ? 'video' : 'image');
+    setPhotoDuration(15);
     setVideoDuration(0);
     setVideoStart(0);
     setVideoEnd(0);
@@ -175,6 +183,9 @@ export default function StoriesBar() {
     try {
       const { publicUrl } = await uploadMediaToBucket('stories', user.id, file);
 
+      const finalStart = mediaType === 'video' ? videoStart : 0;
+      const finalEnd = mediaType === 'video' ? videoEnd : photoDuration;
+
       const payload = {
         user_id: user.id,
         media_url: publicUrl,
@@ -185,8 +196,8 @@ export default function StoriesBar() {
         song_url: selectedTrack?.previewUrl || null,
         audio_start: audioStart,
         audio_end: audioStart + audioDuration,
-        video_start: videoStart,
-        video_end: videoEnd,
+        video_start: finalStart,
+        video_end: finalEnd,
       };
 
       let { error } = await supabase.from('stories').insert(payload);
@@ -253,7 +264,7 @@ export default function StoriesBar() {
           </span>
         </div>
 
-        {/* Friends' Stories (Tapping opens full-screen story immediately via Portal) */}
+        {/* Friends' Stories */}
         {storyUsers.map((u) => (
           <div key={u.id} className="flex flex-col items-center shrink-0 w-18">
             <Avatar
@@ -270,7 +281,7 @@ export default function StoriesBar() {
         ))}
       </div>
 
-      {/* Add Story Modal — Unlimited Video Duration + up to 30s Music */}
+      {/* Add Story Modal */}
       {composerOpen && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-3">
           <div className="w-full max-w-md bg-[#14161f] text-white rounded-3xl border border-white/15 p-4 space-y-3.5 max-h-[92vh] overflow-y-auto shadow-2xl">
@@ -293,7 +304,6 @@ export default function StoriesBar() {
                   loop
                   muted={Boolean(selectedTrack)}
                   onLoadedMetadata={(e) => {
-                    // UNLIMITED video duration — full video allowed!
                     const dur = Math.max(1, Math.floor(e.currentTarget.duration || 1));
                     setVideoDuration(dur);
                     setVideoStart(0);
@@ -315,12 +325,51 @@ export default function StoriesBar() {
               )}
             </div>
 
-            {/* Unlimited Video Range Control */}
+            {/* Fixed Duration Selector for Photo Stories (stops & closes automatically after chosen seconds) */}
+            {mediaType === 'image' && (
+              <div className="p-3 rounded-2xl bg-white/5 border border-white/10 space-y-2 text-xs">
+                <div className="flex items-center justify-between font-semibold">
+                  <span className="flex items-center gap-1.5 text-ig-blue">
+                    <Clock className="w-3.5 h-3.5" /> Photo Story Duration
+                  </span>
+                  <span>{photoDuration}s (Auto-closes after {photoDuration}s)</span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {PHOTO_DURATION_PRESETS.map((sec) => (
+                    <button
+                      key={sec}
+                      type="button"
+                      onClick={() => setPhotoDuration(sec)}
+                      className={`px-3 py-1 rounded-xl font-semibold transition-colors ${
+                        photoDuration === sec
+                          ? 'bg-ig-blue text-white'
+                          : 'bg-white/10 text-white/75 hover:bg-white/20'
+                      }`}
+                    >
+                      {sec}s
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="range"
+                  min={5}
+                  max={60}
+                  step={1}
+                  value={photoDuration}
+                  onChange={(e) => setPhotoDuration(Number(e.target.value))}
+                  className="w-full accent-ig-blue"
+                />
+              </div>
+            )}
+
+            {/* Video Range Control */}
             {mediaType === 'video' && videoDuration > 1 && (
               <div className="p-3 rounded-2xl bg-white/5 border border-white/10 space-y-2 text-xs">
                 <div className="flex items-center justify-between font-semibold">
                   <span className="flex items-center gap-1.5 text-ig-blue">
-                    <Scissors className="w-3.5 h-3.5" /> Video Range (Unlimited)
+                    <Scissors className="w-3.5 h-3.5" /> Video Range
                   </span>
                   <span>
                     {formatSec(videoStart)} – {formatSec(videoEnd)} ({videoEnd - videoStart}s)
@@ -376,7 +425,7 @@ export default function StoriesBar() {
               <span>
                 {selectedTrack
                   ? `♪ ${selectedTrack.title} (${audioDuration}s)`
-                  : 'Add Music (up to 30s clip)'}
+                  : 'Add Music (30s clip, auto-repeats if longer)'}
               </span>
             </button>
 

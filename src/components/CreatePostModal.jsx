@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Check,
+  Clock,
   Film,
   Image as ImageIcon,
   Loader2,
@@ -27,6 +28,8 @@ const FILTERS = [
   { name: 'Lark', css: 'contrast(0.95) brightness(1.1) saturate(1.15)' },
   { name: 'Warm', css: 'sepia(0.3) saturate(1.4) contrast(1.05)' },
 ];
+
+const PHOTO_DURATION_PRESETS = [5, 10, 15, 30, 45, 60];
 
 const CURATED_TRACKS = [
   {
@@ -83,18 +86,23 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
   const [location, setLocation] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Fixed Photo Duration state (when a photo is posted/storied with music)
+  const [photoDuration, setPhotoDuration] = useState(15);
+
+  // Video Duration & Range State
   const [videoDuration, setVideoDuration] = useState(0);
   const [videoStart, setVideoStart] = useState(0);
   const [videoEnd, setVideoEnd] = useState(0);
 
+  // Music Search & Clip Picker State
   const [musicQuery, setMusicQuery] = useState('');
   const [tracks, setTracks] = useState([]);
   const [searchingMusic, setSearchingMusic] = useState(false);
   const [selectedTrack, setSelectedTrack] = useState(null);
   const [playingTrackId, setPlayingTrackId] = useState(null);
-  const [trackMaxDuration, setTrackMaxDuration] = useState(45);
+  const [trackMaxDuration, setTrackMaxDuration] = useState(30);
   const [audioStart, setAudioStart] = useState(0);
-  const [audioDuration, setAudioDuration] = useState(45);
+  const [audioDuration, setAudioDuration] = useState(30);
 
   const searchTracks = async (term) => {
     setSearchingMusic(true);
@@ -147,7 +155,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
     audio.onloadedmetadata = () => {
       const actualLen = Math.max(15, Math.floor(audio.duration || 30));
       setTrackMaxDuration(actualLen);
-      setAudioDuration(Math.min(45, actualLen));
+      setAudioDuration(Math.min(30, actualLen));
     };
     audio.currentTime = 0;
     audio.ontimeupdate = () => {
@@ -197,6 +205,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
     previews.forEach((p) => URL.revokeObjectURL(p.url));
     setFiles(validFiles);
     setPreviews(mapped);
+    setPhotoDuration(15);
     setVideoDuration(0);
     setVideoStart(0);
     setVideoEnd(0);
@@ -229,6 +238,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
     setSelectedTrack(null);
     setPlayingTrackId(null);
     setAudioStart(0);
+    setPhotoDuration(15);
     setVideoDuration(0);
     setVideoStart(0);
     setVideoEnd(0);
@@ -267,13 +277,13 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
             song_url: null,
             song_cover: null,
             audio_start: 0,
-            audio_end: 45,
+            audio_end: 30,
           };
 
-      const videoTrimPayload =
-        uploadedTypes[0] === 'video' && videoEnd > videoStart
-          ? { video_start: videoStart, video_end: videoEnd }
-          : { video_start: 0, video_end: 0 };
+      const isVideoFirst = uploadedTypes[0] === 'video';
+      const mediaDurationPayload = isVideoFirst
+        ? { video_start: videoStart, video_end: videoEnd }
+        : { video_start: 0, video_end: photoDuration };
 
       if (mode === 'story') {
         let { error } = await supabase.from('stories').insert({
@@ -281,7 +291,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
           media_url: uploadedUrls[0],
           media_type: uploadedTypes[0],
           ...songPayload,
-          ...videoTrimPayload,
+          ...mediaDurationPayload,
         });
         if (error) {
           const fallback = await supabase.from('stories').insert({
@@ -313,7 +323,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
           caption: caption.trim(),
           audio_name: audioLabel,
           ...songPayload,
-          ...videoTrimPayload,
+          ...mediaDurationPayload,
         });
         if (error) {
           const fallback = await supabase.from('reels').insert({
@@ -339,7 +349,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
           media_urls: uploadedUrls,
           media_types: uploadedTypes,
           ...songPayload,
-          ...videoTrimPayload,
+          ...mediaDurationPayload,
         })
         .select(
           `
@@ -474,13 +484,13 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
               <div>
                 <p className="text-base font-semibold">
                   {mode === 'reel'
-                    ? 'Record or choose any length video for Reel'
+                    ? 'Record or choose a video for Reel'
                     : mode === 'story'
                     ? 'Capture or pick a photo/video for Story'
-                    : 'Capture or choose photos/videos (any length)'}
+                    : 'Capture or choose photos/videos'}
                 </p>
                 <p className="text-xs text-ig-mutedDark mt-1">
-                  No video duration limit • Attach up to 45s music clip
+                  Set fixed play time for photos • Attach music with auto-repeat
                 </p>
               </div>
 
@@ -504,7 +514,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Left: Live Media Preview + Optional Video Trim */}
+              {/* Left: Live Media Preview + Photo Fixed Duration OR Video Range */}
               <div className="space-y-3">
                 <div className="aspect-square bg-black rounded-2xl overflow-hidden flex items-center justify-center relative">
                   {firstPreview.type === 'video' ? (
@@ -534,11 +544,50 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
                   )}
                 </div>
 
+                {/* Fixed Duration Picker when uploading a Photo (so it never loops infinitely) */}
+                {firstPreview.type === 'image' && (mode === 'story' || selectedTrack) && (
+                  <div className="p-3 rounded-2xl bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 space-y-2 text-xs">
+                    <div className="flex items-center justify-between font-semibold">
+                      <span className="flex items-center gap-1.5 text-ig-blue">
+                        <Clock className="w-3.5 h-3.5" /> Photo Play Duration
+                      </span>
+                      <span>{photoDuration}s (Stops at {photoDuration}s)</span>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {PHOTO_DURATION_PRESETS.map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setPhotoDuration(sec)}
+                          className={`px-2.5 py-1 rounded-xl font-semibold transition-colors ${
+                            photoDuration === sec
+                              ? 'bg-ig-blue text-white'
+                              : 'bg-white dark:bg-white/10 hover:bg-ig-blue/20'
+                          }`}
+                        >
+                          {sec}s
+                        </button>
+                      ))}
+                    </div>
+
+                    <input
+                      type="range"
+                      min={5}
+                      max={60}
+                      step={1}
+                      value={photoDuration}
+                      onChange={(e) => setPhotoDuration(Number(e.target.value))}
+                      className="w-full accent-ig-blue"
+                    />
+                  </div>
+                )}
+
                 {firstPreview.type === 'video' && videoDuration > 1 && (
                   <div className="p-3 rounded-2xl bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 space-y-2 text-xs">
                     <div className="flex items-center justify-between font-semibold">
                       <span className="flex items-center gap-1.5 text-ig-blue">
-                        <Scissors className="w-3.5 h-3.5" /> Video Range (Full: {formatSec(videoDuration)})
+                        <Scissors className="w-3.5 h-3.5" /> Video Range ({formatSec(videoDuration)})
                       </span>
                       <span>
                         {formatSec(videoStart)} – {formatSec(videoEnd)} ({videoEnd - videoStart}s)
@@ -567,7 +616,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
                       />
 
                       <label className="flex items-center justify-between text-[11px] text-ig-mutedDark">
-                        <span>End at (Unlimited)</span>
+                        <span>End at</span>
                         <span>{formatSec(videoEnd)}</span>
                       </label>
                       <input
@@ -634,7 +683,7 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
                   </>
                 )}
 
-                {/* Add Music & Clip Cutter (up to 45s) */}
+                {/* Add Music & Clip Cutter */}
                 <div className="p-3 rounded-2xl bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold flex items-center gap-1.5">
@@ -722,13 +771,13 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
 
                       <div>
                         <div className="flex justify-between text-[10px] text-ig-mutedDark mb-0.5">
-                          <span>Song Clip Length (up to {Math.min(45, trackMaxDuration)}s)</span>
+                          <span>Song Clip Length (auto-repeats if media is longer)</span>
                           <span>{audioDuration}s</span>
                         </div>
                         <input
                           type="range"
                           min={5}
-                          max={Math.min(45, trackMaxDuration)}
+                          max={Math.min(30, trackMaxDuration)}
                           value={audioDuration}
                           onChange={(e) => handleAudioLengthChange(e.target.value)}
                           className="w-full accent-ig-blue"
