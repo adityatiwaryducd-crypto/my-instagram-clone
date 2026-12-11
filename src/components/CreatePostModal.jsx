@@ -1,149 +1,345 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
-  ImagePlus,
+  Camera,
+  Check,
+  Film,
+  Image as ImageIcon,
   Loader2,
   MapPin,
+  Music2,
+  Pause,
+  Play,
+  Scissors,
+  Search,
   Sparkles,
+  Upload,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { supabase, uploadMediaToBucket } from '../lib/supabase';
-import Avatar from './Avatar';
-import MediaAudioStudio from './MediaAudioStudio';
 
 const FILTERS = [
-  { name: 'Normal', css: '' },
-  { name: 'Clarendon', css: 'contrast-125 saturate-125' },
-  { name: 'Gingham', css: 'brightness-105 contrast-90 sepia-[.15]' },
-  { name: 'Moon', css: 'grayscale contrast-110 brightness-105' },
-  { name: 'Lark', css: 'brightness-110 contrast-95 saturate-110' },
-  { name: 'Juno', css: 'sepia-[.2] contrast-115 saturate-130' },
+  { name: 'Normal', css: 'none' },
+  { name: 'Clarendon', css: 'contrast(1.2) saturate(1.35)' },
+  { name: 'Gingham', css: 'brightness(1.05) hue-rotate(-10deg) sepia(0.15)' },
+  { name: 'Moon', css: 'grayscale(1) contrast(1.15) brightness(1.05)' },
+  { name: 'Lark', css: 'contrast(0.95) brightness(1.1) saturate(1.15)' },
+  { name: 'Warm', css: 'sepia(0.3) saturate(1.4) contrast(1.05)' },
 ];
 
-const QUICK_EMOJIS = ['🔥', '❤️', '😍', '✨', '🙌', '😂', '💯', '🚀'];
+const CURATED_TRACKS = [
+  {
+    id: 'curated-1',
+    title: 'Kesariya (Lofi Flip)',
+    artist: 'Arijit Singh • Bollywood',
+    query: 'Kesariya Arijit Singh',
+  },
+  {
+    id: 'curated-2',
+    title: 'Apna Bana Le',
+    artist: 'Arijit Singh • Bhediya',
+    query: 'Apna Bana Le Arijit Singh',
+  },
+  {
+    id: 'curated-3',
+    title: 'Starboy',
+    artist: 'The Weeknd',
+    query: 'Starboy The Weeknd',
+  },
+  {
+    id: 'curated-4',
+    title: 'Midnight City',
+    artist: 'M83 • Synthwave',
+    query: 'Midnight City M83',
+  },
+  {
+    id: 'curated-5',
+    title: 'Chaleya',
+    artist: 'Arijit Singh • Jawan',
+    query: 'Chaleya Jawan',
+  },
+];
+
+function formatSec(sec) {
+  const s = Math.max(0, Math.floor(sec || 0));
+  const mins = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${mins}:${rem < 10 ? '0' : ''}${rem}`;
+}
 
 export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
   const { user, profile } = useAuth();
-  const fileInputRef = useRef(null);
+  const galleryInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+  const previewVideoRef = useRef(null);
+  const audioRef = useRef(null);
 
+  const [mode, setMode] = useState('post'); // 'post' | 'reel' | 'story'
   const [files, setFiles] = useState([]);
   const [previews, setPreviews] = useState([]);
-  const [activeIndex, setActiveIndex] = useState(0);
   const [selectedFilter, setSelectedFilter] = useState(FILTERS[0]);
   const [caption, setCaption] = useState('');
   const [location, setLocation] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  // Video Trim & Music State
   const [videoDuration, setVideoDuration] = useState(0);
   const [videoStart, setVideoStart] = useState(0);
   const [videoEnd, setVideoEnd] = useState(0);
-  const [selectedAudio, setSelectedAudio] = useState(null);
-  const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    if (!isOpen) {
-      previews.forEach((p) => URL.revokeObjectURL(p.url));
-      setFiles([]);
-      setPreviews([]);
-      setActiveIndex(0);
-      setSelectedFilter(FILTERS[0]);
-      setCaption('');
-      setLocation('');
-      setVideoDuration(0);
-      setVideoStart(0);
-      setVideoEnd(0);
-      setSelectedAudio(null);
-      setSubmitting(false);
-    }
-  }, [isOpen]);
+  const [musicQuery, setMusicQuery] = useState('');
+  const [tracks, setTracks] = useState([]);
+  const [searchingMusic, setSearchingMusic] = useState(false);
+  const [selectedTrack, setSelectedTrack] = useState(null);
+  const [playingTrackId, setPlayingTrackId] = useState(null);
+  const [trackMaxDuration, setTrackMaxDuration] = useState(45);
+  const [audioStart, setAudioStart] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(45);
 
-  if (!isOpen) return null;
-
-  const handleFileChange = (e) => {
-    const chosen = Array.from(e.target.files || []).slice(0, 10);
-    if (!chosen.length) return;
-
-    previews.forEach((p) => URL.revokeObjectURL(p.url));
-    const nextPreviews = chosen.map((file) => ({
-      url: URL.createObjectURL(file),
-      type: file.type.startsWith('video/') ? 'video' : 'image',
-      name: file.name,
-    }));
-
-    setFiles(chosen);
-    setPreviews(nextPreviews);
-    setActiveIndex(0);
-    setVideoDuration(0);
-    setVideoStart(0);
-    setVideoEnd(0);
-
-    if (nextPreviews[0]?.type === 'video') {
-      const tempVid = document.createElement('video');
-      tempVid.src = nextPreviews[0].url;
-      tempVid.onloadedmetadata = () => {
-        const dur = Math.max(1, Math.floor(tempVid.duration || 15));
-        setVideoDuration(dur);
-        setVideoEnd(Math.min(dur, 60));
-      };
+  const searchTracks = async (term) => {
+    setSearchingMusic(true);
+    try {
+      const q = encodeURIComponent(term.trim() || 'bollywood hits');
+      const res = await fetch(
+        `https://itunes.apple.com/search?term=${q}&media=music&entity=song&limit=10`
+      );
+      const json = await res.json();
+      const mapped = (json.results || [])
+        .filter((r) => r.previewUrl)
+        .map((r) => ({
+          id: String(r.trackId),
+          title: r.trackName,
+          artist: r.artistName,
+          previewUrl: r.previewUrl,
+          cover: r.artworkUrl100,
+        }));
+      setTracks(mapped);
+    } catch {
+      toast.error('Could not search songs right now.');
+    } finally {
+      setSearchingMusic(false);
     }
   };
 
-  const handleShare = async () => {
-    if (!files.length || submitting || !user) return;
+  useEffect(() => {
+    if (!isOpen) return;
+    searchTracks('trending bollywood');
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = '';
+      }
+      setPlayingTrackId(null);
+    };
+  }, [isOpen]);
+
+  const handleSelectTrack = (track) => {
+    if (!audioRef.current) audioRef.current = new Audio();
+    const audio = audioRef.current;
+
+    if (playingTrackId === track.id) {
+      audio.pause();
+      setPlayingTrackId(null);
+      return;
+    }
+
+    audio.src = track.previewUrl;
+    audio.onloadedmetadata = () => {
+      const actualLen = Math.max(15, Math.floor(audio.duration || 30));
+      setTrackMaxDuration(actualLen);
+      setAudioDuration(Math.min(45, actualLen));
+    };
+    audio.currentTime = 0;
+    audio.ontimeupdate = () => {
+      if (audio.currentTime >= audioStart + audioDuration) {
+        audio.currentTime = audioStart;
+      }
+    };
+    audio.play().catch(() => {});
+
+    setSelectedTrack(track);
+    setPlayingTrackId(track.id);
+    setAudioStart(0);
+  };
+
+  const handleAudioStartChange = (newStart) => {
+    const startVal = Number(newStart);
+    setAudioStart(startVal);
+    if (audioRef.current && selectedTrack) {
+      audioRef.current.currentTime = startVal;
+      if (audioRef.current.paused) {
+        audioRef.current.play().catch(() => {});
+        setPlayingTrackId(selectedTrack.id);
+      }
+    }
+  };
+
+  const handleAudioLengthChange = (newLen) => {
+    const lenVal = Number(newLen);
+    setAudioDuration(lenVal);
+    if (audioStart + lenVal > trackMaxDuration) {
+      setAudioStart(Math.max(0, trackMaxDuration - lenVal));
+    }
+  };
+
+  const handleFilesSelected = (e) => {
+    const chosen = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!chosen.length) return;
+
+    const validFiles = mode === 'post' ? chosen.slice(0, 6) : [chosen[0]];
+    const mapped = validFiles.map((file) => ({
+      file,
+      url: URL.createObjectURL(file),
+      type: file.type.startsWith('video/') ? 'video' : 'image',
+    }));
+
+    previews.forEach((p) => URL.revokeObjectURL(p.url));
+    setFiles(validFiles);
+    setPreviews(mapped);
+    setVideoDuration(0);
+    setVideoStart(0);
+    setVideoEnd(0);
+  };
+
+  const handleVideoMetadata = (e) => {
+    const rawDur = Math.max(1, Math.floor(e.currentTarget.duration || 1));
+    setVideoDuration(rawDur);
+    setVideoStart(0);
+    setVideoEnd(rawDur);
+  };
+
+  const handleVideoTimeUpdate = (e) => {
+    if (videoEnd > 0 && e.currentTarget.currentTime >= videoEnd) {
+      e.currentTarget.currentTime = videoStart;
+    }
+  };
+
+  const resetAndClose = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = '';
+    }
+    previews.forEach((p) => URL.revokeObjectURL(p.url));
+    setFiles([]);
+    setPreviews([]);
+    setCaption('');
+    setLocation('');
+    setSelectedFilter(FILTERS[0]);
+    setSelectedTrack(null);
+    setPlayingTrackId(null);
+    setAudioStart(0);
+    setVideoDuration(0);
+    setVideoStart(0);
+    setVideoEnd(0);
+    onClose();
+  };
+
+  const handlePublish = async () => {
+    if (!files.length || !user || submitting) return;
     setSubmitting(true);
 
     try {
       const uploadedUrls = [];
       const uploadedTypes = [];
 
-      for (const file of files) {
-        const { publicUrl } = await uploadMediaToBucket('posts', user.id, file);
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const isVideo = file.type.startsWith('video/');
+        const bucket = mode === 'reel' ? 'reels' : mode === 'story' ? 'stories' : 'posts';
+        const { publicUrl } = await uploadMediaToBucket(bucket, user.id, file);
         uploadedUrls.push(publicUrl);
-        uploadedTypes.push(file.type.startsWith('video/') ? 'video' : 'image');
+        uploadedTypes.push(isVideo ? 'video' : 'image');
       }
 
-      let finalSongUrl = selectedAudio?.previewUrl || null;
-      if (selectedAudio?.localFile) {
-        try {
-          const audRes = await uploadMediaToBucket(
-            'audio',
-            user.id,
-            selectedAudio.localFile
-          );
-          finalSongUrl = audRes.publicUrl;
-        } catch {
-          const audFallback = await uploadMediaToBucket(
-            'posts',
-            user.id,
-            selectedAudio.localFile
-          );
-          finalSongUrl = audFallback.publicUrl;
+      const songPayload = selectedTrack
+        ? {
+            song_title: selectedTrack.title,
+            song_artist: selectedTrack.artist,
+            song_url: selectedTrack.previewUrl,
+            song_cover: selectedTrack.cover || null,
+            audio_start: audioStart,
+            audio_end: Math.min(trackMaxDuration, audioStart + audioDuration),
+          }
+        : {
+            song_title: null,
+            song_artist: null,
+            song_url: null,
+            song_cover: null,
+            audio_start: 0,
+            audio_end: 45,
+          };
+
+      const videoTrimPayload =
+        uploadedTypes[0] === 'video' && videoEnd > videoStart
+          ? { video_start: videoStart, video_end: videoEnd }
+          : { video_start: 0, video_end: 0 };
+
+      if (mode === 'story') {
+        let { error } = await supabase.from('stories').insert({
+          user_id: user.id,
+          media_url: uploadedUrls[0],
+          media_type: uploadedTypes[0],
+          ...songPayload,
+          ...videoTrimPayload,
+        });
+        if (error) {
+          const fallback = await supabase.from('stories').insert({
+            user_id: user.id,
+            media_url: uploadedUrls[0],
+            media_type: uploadedTypes[0],
+          });
+          error = fallback.error;
         }
+        if (error) throw error;
+        toast.success('Added to your story!');
+        resetAndClose();
+        return;
       }
 
-      const isFirstVideo = uploadedTypes[0] === 'video';
+      if (mode === 'reel') {
+        if (uploadedTypes[0] !== 'video') {
+          toast.error('Please select or record a video for Reels.');
+          setSubmitting(false);
+          return;
+        }
+        const audioLabel = selectedTrack
+          ? `${selectedTrack.title} • ${selectedTrack.artist}`
+          : `Original audio • ${profile?.username || 'creator'}`;
 
-      const { data, error } = await supabase
+        let { error } = await supabase.from('reels').insert({
+          user_id: user.id,
+          video_url: uploadedUrls[0],
+          caption: caption.trim(),
+          audio_name: audioLabel,
+          ...songPayload,
+          ...videoTrimPayload,
+        });
+        if (error) {
+          const fallback = await supabase.from('reels').insert({
+            user_id: user.id,
+            video_url: uploadedUrls[0],
+            caption: caption.trim(),
+            audio_name: audioLabel,
+          });
+          error = fallback.error;
+        }
+        if (error) throw error;
+        toast.success('Reel published!');
+        resetAndClose();
+        return;
+      }
+
+      let { data, error } = await supabase
         .from('posts')
         .insert({
           user_id: user.id,
           caption: caption.trim(),
-          location: location.trim() || null,
+          location: location.trim(),
           media_urls: uploadedUrls,
           media_types: uploadedTypes,
-          song_title: selectedAudio?.title || null,
-          song_artist: selectedAudio?.artist || null,
-          song_url: finalSongUrl,
-          song_cover: selectedAudio?.cover || null,
-          audio_start: selectedAudio ? Number(selectedAudio.start || 0) : 0,
-          audio_end: selectedAudio
-            ? Number(selectedAudio.end || selectedAudio.duration || 30)
-            : null,
-          video_start: isFirstVideo ? Number(videoStart || 0) : 0,
-          video_end: isFirstVideo && videoEnd > 0 ? Number(videoEnd) : null,
+          ...songPayload,
+          ...videoTrimPayload,
         })
         .select(
           `
@@ -167,252 +363,444 @@ export default function CreatePostModal({ isOpen, onClose, onPostCreated }) {
         )
         .single();
 
+      if (error) {
+        const fallback = await supabase
+          .from('posts')
+          .insert({
+            user_id: user.id,
+            caption: caption.trim(),
+            location: location.trim(),
+            media_urls: uploadedUrls,
+            media_types: uploadedTypes,
+          })
+          .select(
+            `
+            id,
+            user_id,
+            caption,
+            location,
+            media_urls,
+            media_types,
+            created_at,
+            profiles:user_id (id, username, full_name, avatar_url)
+          `
+          )
+          .single();
+        data = fallback.data;
+        error = fallback.error;
+      }
+
       if (error) throw error;
 
       toast.success('Post shared!');
-      onPostCreated?.({
-        ...data,
-        likes: [],
-        saved_posts: [],
-        comments: [{ count: 0 }],
-      });
-      onClose();
+      onPostCreated?.({ ...data, likes: [], saved_posts: [], comments: [{ count: 0 }] });
+      resetAndClose();
     } catch (err) {
-      console.error('Create post error:', err);
-      toast.error(err.message || 'Could not share post.');
+      toast.error(err.message || 'Upload failed.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const currentPreview = previews[activeIndex];
+  if (!isOpen) return null;
+
+  const firstPreview = previews[0];
+  const maxAudioStart = Math.max(0, trackMaxDuration - audioDuration);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4 animate-fade-in">
-      <div className="w-full h-full sm:h-auto sm:max-h-[92vh] sm:max-w-3xl bg-white dark:bg-ig-surface sm:rounded-2xl border-0 sm:border border-ig-borderLight dark:border-ig-borderDark flex flex-col overflow-hidden">
-        <div className="h-12 px-4 border-b border-ig-borderLight dark:border-ig-borderDark flex items-center justify-between shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={submitting}
-            className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800"
-          >
+    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
+      <div className="w-full max-w-2xl bg-white dark:bg-[#11131b] rounded-3xl border border-ig-borderLight dark:border-white/15 overflow-hidden shadow-2xl flex flex-col max-h-[92vh]">
+        {/* Header */}
+        <div className="h-12 px-4 border-b border-ig-borderLight dark:border-white/10 flex items-center justify-between shrink-0">
+          <button type="button" onClick={resetAndClose} className="ig-tap p-1">
             <X className="w-5 h-5" />
           </button>
-          <h2 className="text-sm font-semibold">Create new post</h2>
-          {files.length > 0 ? (
-            <button
-              type="button"
-              onClick={handleShare}
-              disabled={submitting}
-              className="text-sm font-semibold text-ig-blue hover:text-ig-blueHover disabled:opacity-50 flex items-center gap-1.5"
-            >
-              {submitting ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                'Share'
-              )}
-            </button>
-          ) : (
-            <span className="w-8" />
-          )}
+
+          <div className="flex items-center gap-1 bg-neutral-100 dark:bg-white/5 p-1 rounded-full text-xs font-semibold">
+            {['post', 'reel', 'story'].map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                onClick={() => {
+                  setMode(tab);
+                  setFiles([]);
+                  setPreviews([]);
+                }}
+                className={`px-3 py-1 rounded-full capitalize transition-colors ${
+                  mode === tab
+                    ? 'bg-ig-blue text-white shadow-xs'
+                    : 'text-ig-mutedDark hover:text-black dark:hover:text-white'
+                }`}
+              >
+                {tab}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            disabled={!files.length || submitting}
+            onClick={handlePublish}
+            className="text-sm font-bold text-ig-blue disabled:opacity-40"
+          >
+            {submitting ? 'Sharing...' : 'Share'}
+          </button>
         </div>
 
-        {!files.length ? (
-          <div className="flex-1 min-h-[380px] flex flex-col items-center justify-center p-6 text-center">
-            <div className="w-20 h-20 rounded-full bg-neutral-100 dark:bg-ig-elevated flex items-center justify-center mb-4">
-              <ImagePlus className="w-10 h-10 text-ig-blue" />
-            </div>
-            <h3 className="text-lg font-medium mb-1">
-              Select photos and videos
-            </h3>
-            <p className="text-xs text-ig-mutedLight dark:text-ig-mutedDark mb-5 max-w-xs">
-              Crop your video, search Bollywood/Hindi songs, and share up to 10
-              items.
-            </p>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="px-4 py-2 rounded-lg bg-ig-blue hover:bg-ig-blueHover text-white text-sm font-semibold"
-            >
-              Select from device
-            </button>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*,video/*"
-              multiple
-              onChange={handleFileChange}
-              className="hidden"
-            />
-          </div>
-        ) : (
-          <div className="flex-1 flex flex-col md:flex-row overflow-y-auto">
-            <div className="relative w-full md:w-[55%] bg-black flex items-center justify-center min-h-[280px] sm:min-h-[380px]">
-              {currentPreview?.type === 'video' ? (
-                <video
-                  src={currentPreview.url}
-                  autoPlay
-                  loop
-                  muted
-                  onLoadedMetadata={(e) => {
-                    e.currentTarget.currentTime = videoStart;
-                  }}
-                  onTimeUpdate={(e) => {
-                    if (
-                      videoEnd > 0 &&
-                      e.currentTarget.currentTime >= videoEnd
-                    ) {
-                      e.currentTarget.currentTime = videoStart;
-                    }
-                  }}
-                  className={`max-h-[420px] w-full object-contain ${selectedFilter.css}`}
-                />
-              ) : (
-                <img
-                  src={currentPreview?.url}
-                  alt="Preview"
-                  className={`max-h-[420px] w-full object-contain transition-all ${selectedFilter.css}`}
-                />
-              )}
+        {/* Body */}
+        <div className="overflow-y-auto p-4 space-y-4">
+          <input
+            ref={galleryInputRef}
+            type="file"
+            accept={mode === 'reel' ? 'video/*' : 'image/*,video/*'}
+            multiple={mode === 'post'}
+            onChange={handleFilesSelected}
+            className="hidden"
+          />
+          <input
+            ref={cameraInputRef}
+            type="file"
+            accept={mode === 'reel' ? 'video/*' : 'image/*,video/*'}
+            capture="environment"
+            onChange={handleFilesSelected}
+            className="hidden"
+          />
 
-              {previews.length > 1 && (
-                <>
-                  <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/70 text-white text-xs font-medium">
-                    {activeIndex + 1}/{previews.length}
-                  </span>
-                  {activeIndex > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveIndex((i) => i - 1)}
-                      className="absolute left-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-black/65 text-white"
-                    >
-                      <ChevronLeft className="w-5 h-5" />
-                    </button>
-                  )}
-                  {activeIndex < previews.length - 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveIndex((i) => i + 1)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full bg-black/65 text-white"
-                    >
-                      <ChevronRight className="w-5 h-5" />
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-
-            <div className="w-full md:w-[45%] border-t md:border-t-0 md:border-l border-ig-borderLight dark:border-ig-borderDark p-4 flex flex-col gap-3.5 overflow-y-auto">
-              <div className="flex items-center gap-2.5">
-                <Avatar
-                  src={profile?.avatar_url}
-                  username={profile?.username}
-                  size="sm"
-                />
-                <span className="text-sm font-semibold">
-                  @{profile?.username}
-                </span>
+          {!firstPreview ? (
+            <div className="py-12 px-4 border-2 border-dashed border-ig-borderLight dark:border-white/15 rounded-2xl flex flex-col items-center text-center gap-4">
+              <div className="w-16 h-16 rounded-full bg-ig-blue/15 text-ig-blue flex items-center justify-center">
+                {mode === 'reel' ? <Film className="w-8 h-8" /> : <ImageIcon className="w-8 h-8" />}
               </div>
-
               <div>
-                <textarea
-                  rows={3}
-                  maxLength={2200}
-                  placeholder="Write a caption..."
-                  value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
-                  className="w-full bg-transparent text-sm resize-none focus:outline-none"
-                />
-                <div className="flex items-center justify-between pt-1.5 border-t border-ig-borderLight dark:border-ig-borderDark">
-                  <div className="flex items-center gap-1.5">
-                    {QUICK_EMOJIS.map((em) => (
-                      <button
-                        key={em}
-                        type="button"
-                        onClick={() => setCaption((prev) => prev + em)}
-                        className="text-base hover:scale-125 transition-transform"
-                      >
-                        {em}
-                      </button>
-                    ))}
-                  </div>
-                  <span className="text-[11px] text-ig-mutedDark">
-                    {caption.length}/2,200
-                  </span>
-                </div>
+                <p className="text-base font-semibold">
+                  {mode === 'reel'
+                    ? 'Record or choose any length video for Reel'
+                    : mode === 'story'
+                    ? 'Capture or pick a photo/video for Story'
+                    : 'Capture or choose photos/videos (any length)'}
+                </p>
+                <p className="text-xs text-ig-mutedDark mt-1">
+                  No video duration limit • Attach up to 45s music clip
+                </p>
               </div>
 
-              {/* Video Crop & Online/Local Song Crop Studio */}
-              <MediaAudioStudio
-                mediaType={previews[0]?.type || 'image'}
-                videoDuration={videoDuration}
-                videoStart={videoStart}
-                videoEnd={videoEnd}
-                onVideoTrimChange={(s, e) => {
-                  setVideoStart(s);
-                  setVideoEnd(e);
-                }}
-                selectedAudio={selectedAudio}
-                onAudioChange={setSelectedAudio}
-                maxClipSeconds={60}
-              />
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => cameraInputRef.current?.click()}
+                  className="ig-primary-btn px-5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2"
+                >
+                  <Camera className="w-4 h-4" /> Open Camera
+                </button>
 
-              <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-ig-borderLight dark:border-ig-borderDark bg-neutral-50 dark:bg-ig-elevated">
-                <MapPin className="w-4 h-4 text-ig-mutedDark shrink-0" />
-                <input
-                  type="text"
-                  placeholder="Add location..."
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  className="w-full bg-transparent text-xs focus:outline-none"
-                />
+                <button
+                  type="button"
+                  onClick={() => galleryInputRef.current?.click()}
+                  className="ig-tap px-5 py-2.5 rounded-xl text-xs font-semibold bg-neutral-100 dark:bg-white/10 hover:bg-neutral-200 dark:hover:bg-white/15 flex items-center gap-2"
+                >
+                  <Upload className="w-4 h-4" /> Choose from Gallery
+                </button>
               </div>
-
-              {currentPreview?.type === 'image' && (
-                <div>
-                  <div className="flex items-center gap-1.5 text-xs font-semibold mb-1.5 text-ig-mutedDark">
-                    <Sparkles className="w-3.5 h-3.5 text-ig-blue" />
-                    <span>Filters</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {FILTERS.map((f) => (
-                      <button
-                        key={f.name}
-                        type="button"
-                        onClick={() => setSelectedFilter(f)}
-                        className={`py-1.5 px-2 rounded-lg text-xs font-medium border ${
-                          selectedFilter.name === f.name
-                            ? 'border-ig-blue bg-ig-blue/10 text-ig-blue'
-                            : 'border-ig-borderLight dark:border-ig-borderDark'
-                        }`}
-                      >
-                        {f.name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={submitting}
-                className="text-xs text-ig-blue font-semibold hover:underline text-left"
-              >
-                Change selected photos/videos
-              </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,video/*"
-                multiple
-                onChange={handleFileChange}
-                className="hidden"
-              />
             </div>
-          </div>
-        )}
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Left: Live Media Preview + Optional Video Trim */}
+              <div className="space-y-3">
+                <div className="aspect-square bg-black rounded-2xl overflow-hidden flex items-center justify-center relative">
+                  {firstPreview.type === 'video' ? (
+                    <video
+                      ref={previewVideoRef}
+                      src={firstPreview.url}
+                      controls
+                      autoPlay
+                      loop
+                      muted={Boolean(selectedTrack)}
+                      onLoadedMetadata={handleVideoMetadata}
+                      onTimeUpdate={handleVideoTimeUpdate}
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <img
+                      src={firstPreview.url}
+                      alt="Preview"
+                      style={{ filter: selectedFilter.css }}
+                      className="w-full h-full object-contain"
+                    />
+                  )}
+                  {previews.length > 1 && (
+                    <span className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-black/70 text-white text-xs font-medium">
+                      +{previews.length - 1} more
+                    </span>
+                  )}
+                </div>
+
+                {firstPreview.type === 'video' && videoDuration > 1 && (
+                  <div className="p-3 rounded-2xl bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 space-y-2 text-xs">
+                    <div className="flex items-center justify-between font-semibold">
+                      <span className="flex items-center gap-1.5 text-ig-blue">
+                        <Scissors className="w-3.5 h-3.5" /> Video Range (Full: {formatSec(videoDuration)})
+                      </span>
+                      <span>
+                        {formatSec(videoStart)} – {formatSec(videoEnd)} ({videoEnd - videoStart}s)
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="flex items-center justify-between text-[11px] text-ig-mutedDark">
+                        <span>Start at</span>
+                        <span>{formatSec(videoStart)}</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, videoDuration - 1)}
+                        value={videoStart}
+                        onChange={(e) => {
+                          const s = Number(e.target.value);
+                          setVideoStart(s);
+                          if (videoEnd <= s) {
+                            setVideoEnd(videoDuration);
+                          }
+                          if (previewVideoRef.current) previewVideoRef.current.currentTime = s;
+                        }}
+                        className="w-full accent-ig-blue"
+                      />
+
+                      <label className="flex items-center justify-between text-[11px] text-ig-mutedDark">
+                        <span>End at (Unlimited)</span>
+                        <span>{formatSec(videoEnd)}</span>
+                      </label>
+                      <input
+                        type="range"
+                        min={videoStart + 1}
+                        max={videoDuration}
+                        value={videoEnd}
+                        onChange={(e) => setVideoEnd(Number(e.target.value))}
+                        className="w-full accent-ig-blue"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {firstPreview.type === 'image' && (
+                  <div>
+                    <p className="text-xs font-semibold text-ig-mutedDark mb-2 flex items-center gap-1">
+                      <Sparkles className="w-3.5 h-3.5" /> Filters
+                    </p>
+                    <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+                      {FILTERS.map((f) => (
+                        <button
+                          key={f.name}
+                          type="button"
+                          onClick={() => setSelectedFilter(f)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-medium shrink-0 border ${
+                            selectedFilter.name === f.name
+                              ? 'border-ig-blue bg-ig-blue/15 text-ig-blue'
+                              : 'border-ig-borderLight dark:border-white/10'
+                          }`}
+                        >
+                          {f.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Right: Caption + Online Song Search + Clip Slider */}
+              <div className="space-y-3">
+                {mode !== 'story' && (
+                  <>
+                    <textarea
+                      rows={2}
+                      placeholder="Write a caption..."
+                      value={caption}
+                      onChange={(e) => setCaption(e.target.value)}
+                      className="w-full p-3 rounded-xl text-sm bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 focus:outline-none focus:border-ig-blue resize-none"
+                    />
+
+                    {mode === 'post' && (
+                      <div className="relative">
+                        <MapPin className="w-4 h-4 text-ig-mutedDark absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          placeholder="Add location"
+                          value={location}
+                          onChange={(e) => setLocation(e.target.value)}
+                          className="w-full pl-9 pr-3 py-2 rounded-xl text-sm bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 focus:outline-none focus:border-ig-blue"
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* Add Music & Clip Cutter (up to 45s) */}
+                <div className="p-3 rounded-2xl bg-neutral-100 dark:bg-white/5 border border-ig-borderLight dark:border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold flex items-center gap-1.5">
+                      <Music2 className="w-3.5 h-3.5 text-ig-blue" /> Add Song & Clip
+                    </span>
+                    {selectedTrack && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (audioRef.current) audioRef.current.pause();
+                          setSelectedTrack(null);
+                          setPlayingTrackId(null);
+                        }}
+                        className="text-[11px] text-ig-red font-semibold"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex gap-1.5">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 text-ig-mutedDark absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        placeholder="Search any song online..."
+                        value={musicQuery}
+                        onChange={(e) => setMusicQuery(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && searchTracks(musicQuery)}
+                        className="w-full pl-8 pr-2 py-1.5 rounded-xl text-xs bg-white dark:bg-[#0d0f17] border border-ig-borderLight dark:border-white/10 focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => searchTracks(musicQuery)}
+                      className="ig-primary-btn px-3 py-1.5 rounded-xl text-xs font-semibold"
+                    >
+                      Search
+                    </button>
+                  </div>
+
+                  <div className="flex gap-1.5 overflow-x-auto no-scrollbar">
+                    {CURATED_TRACKS.map((ct) => (
+                      <button
+                        key={ct.id}
+                        type="button"
+                        onClick={() => {
+                          setMusicQuery(ct.query);
+                          searchTracks(ct.query);
+                        }}
+                        className="px-2.5 py-1 rounded-full text-[10px] font-semibold bg-white dark:bg-white/10 shrink-0 hover:bg-ig-blue/20"
+                      >
+                        {ct.title}
+                      </button>
+                    ))}
+                  </div>
+
+                  {selectedTrack && (
+                    <div className="p-2.5 rounded-xl bg-ig-blue/10 border border-ig-blue/30 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-ig-blue truncate">
+                          ♪ {selectedTrack.title}
+                        </p>
+                        <span className="text-[11px] font-bold shrink-0">
+                          {formatSec(audioStart)} – {formatSec(Math.min(trackMaxDuration, audioStart + audioDuration))} ({audioDuration}s)
+                        </span>
+                      </div>
+
+                      {maxAudioStart > 0 && (
+                        <div>
+                          <div className="flex justify-between text-[10px] text-ig-mutedDark mb-0.5">
+                            <span>Slide to pick song part</span>
+                            <span>Starts at {formatSec(audioStart)}</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={maxAudioStart}
+                            value={audioStart}
+                            onChange={(e) => handleAudioStartChange(e.target.value)}
+                            className="w-full accent-ig-blue"
+                          />
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="flex justify-between text-[10px] text-ig-mutedDark mb-0.5">
+                          <span>Song Clip Length (up to {Math.min(45, trackMaxDuration)}s)</span>
+                          <span>{audioDuration}s</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={5}
+                          max={Math.min(45, trackMaxDuration)}
+                          value={audioDuration}
+                          onChange={(e) => handleAudioLengthChange(e.target.value)}
+                          className="w-full accent-ig-blue"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="max-h-36 overflow-y-auto space-y-1">
+                    {searchingMusic ? (
+                      <div className="py-4 flex justify-center">
+                        <Loader2 className="w-4 h-4 animate-spin text-ig-blue" />
+                      </div>
+                    ) : (
+                      tracks.map((tr) => {
+                        const isPicked = selectedTrack?.id === tr.id;
+                        const isPlaying = playingTrackId === tr.id;
+                        return (
+                          <button
+                            key={tr.id}
+                            type="button"
+                            onClick={() => handleSelectTrack(tr)}
+                            className={`w-full p-2 rounded-xl flex items-center justify-between text-left text-xs transition-colors ${
+                              isPicked
+                                ? 'bg-ig-blue/20 border border-ig-blue/40'
+                                : 'hover:bg-white/60 dark:hover:bg-white/10'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {tr.cover ? (
+                                <img
+                                  src={tr.cover}
+                                  alt=""
+                                  className="w-8 h-8 rounded-lg object-cover shrink-0"
+                                />
+                              ) : (
+                                <div className="w-8 h-8 rounded-lg bg-ig-blue/20 flex items-center justify-center shrink-0">
+                                  <Music2 className="w-4 h-4 text-ig-blue" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p className="font-semibold truncate">{tr.title}</p>
+                                <p className="text-[11px] text-ig-mutedDark truncate">
+                                  {tr.artist}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="p-1.5 rounded-full bg-ig-blue/15 text-ig-blue shrink-0">
+                              {isPlaying ? (
+                                <Pause className="w-3.5 h-3.5" />
+                              ) : isPicked ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5" />
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {submitting && (
+            <div className="flex items-center justify-center gap-2 text-xs text-ig-blue py-1">
+              <Loader2 className="w-4 h-4 animate-spin" /> Uploading your {mode}...
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

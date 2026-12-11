@@ -2,19 +2,20 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   BellRing,
+  Check,
   Compass,
   Film,
   Heart,
   Home,
   LogOut,
   MessageCircle,
-  Moon,
+  Palette,
   PlusSquare,
-  Sun,
+  X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../context/ThemeContext';
+import { APP_THEMES, useTheme } from '../context/ThemeContext';
 import { supabase } from '../lib/supabase';
 import Avatar from './Avatar';
 import CreatePostModal from './CreatePostModal';
@@ -43,16 +44,17 @@ async function triggerDeviceNotification(title, body, url = '/direct') {
       icon: '/icon-192.png',
     });
   } catch {
-    // Ignore if OS battery saver restricts background alert
+    // Ignore if restricted by OS
   }
 }
 
 export default function AppLayout() {
   const { user, profile, signOut } = useAuth();
-  const { isDark, toggleTheme } = useTheme();
+  const { appTheme, appThemeId, setAppThemeId } = useTheme();
   const location = useLocation();
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [latestCreatedPost, setLatestCreatedPost] = useState(null);
   const [hasUnreadNotif, setHasUnreadNotif] = useState(false);
   const [notifPermission, setNotifPermission] = useState(() =>
@@ -310,12 +312,15 @@ export default function AppLayout() {
   const navLinkClass = ({ isActive }) =>
     `ig-tap flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm transition-all ${
       isActive
-        ? 'font-bold bg-neutral-100 dark:bg-white/10 text-black dark:text-white shadow-xs'
-        : 'font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/70 dark:hover:bg-white/5'
+        ? 'font-bold bg-neutral-200/70 dark:bg-white/10 text-black dark:text-white shadow-xs'
+        : 'font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/40 dark:hover:bg-white/5'
     }`;
 
   return (
-    <div className="min-h-screen w-full max-w-[100vw] overflow-x-hidden bg-white dark:bg-[#07080c] text-black dark:text-slate-100">
+    <div
+      style={{ backgroundColor: appTheme.bg }}
+      className="min-h-screen w-full max-w-[100vw] overflow-x-hidden text-black dark:text-slate-100 transition-colors duration-300"
+    >
       {/* Desktop Left Sidebar */}
       <aside className="hidden md:flex fixed left-0 top-0 bottom-0 w-64 border-r border-ig-borderLight dark:border-white/10 ig-glass px-4 py-6 flex-col justify-between z-30">
         <div className="space-y-6">
@@ -360,7 +365,7 @@ export default function AppLayout() {
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/70 dark:hover:bg-white/5"
+              className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/40 dark:hover:bg-white/5"
             >
               <PlusSquare className="w-6 h-6 text-ig-blue" />
               <span>Create</span>
@@ -387,15 +392,11 @@ export default function AppLayout() {
 
           <button
             type="button"
-            onClick={toggleTheme}
-            className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm font-medium hover:bg-neutral-100 dark:hover:bg-white/5"
+            onClick={() => setThemeModalOpen(true)}
+            className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm font-medium hover:bg-neutral-200/50 dark:hover:bg-white/5"
           >
-            {isDark ? (
-              <Sun className="w-5 h-5 text-amber-400" />
-            ) : (
-              <Moon className="w-5 h-5 text-indigo-500" />
-            )}
-            <span>{isDark ? 'Light mode' : 'Dark mode'}</span>
+            <Palette className="w-5 h-5 text-pink-400" />
+            <span>App Theme ({appTheme.emoji})</span>
           </button>
 
           <button
@@ -415,7 +416,7 @@ export default function AppLayout() {
           Instagram
         </Link>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {notifPermission !== 'granted' && (
             <button
               type="button"
@@ -429,21 +430,18 @@ export default function AppLayout() {
 
           <button
             type="button"
-            onClick={toggleTheme}
-            aria-label="Toggle theme"
-            className="ig-tap p-2 rounded-full bg-neutral-100 dark:bg-white/10"
+            onClick={() => setThemeModalOpen(true)}
+            aria-label="Choose App Theme"
+            title="Change App Theme"
+            className="ig-tap p-2 rounded-full bg-neutral-200/70 dark:bg-white/10 text-pink-500"
           >
-            {isDark ? (
-              <Sun className="w-5 h-5 text-amber-400" />
-            ) : (
-              <Moon className="w-5 h-5 text-indigo-500" />
-            )}
+            <Palette className="w-5 h-5" />
           </button>
 
           <Link
             to="/notifications"
             aria-label="Notifications"
-            className="ig-tap relative p-2 rounded-full hover:bg-neutral-100 dark:hover:bg-white/10"
+            className="ig-tap relative p-2 rounded-full hover:bg-neutral-200/50 dark:hover:bg-white/10"
           >
             <Heart className="w-6 h-6" />
             {hasUnreadNotif && (
@@ -454,7 +452,7 @@ export default function AppLayout() {
           <Link
             to="/direct"
             aria-label="Direct messages"
-            className="ig-tap p-2 rounded-full hover:bg-neutral-100 dark:hover:bg-white/10"
+            className="ig-tap p-2 rounded-full hover:bg-neutral-200/50 dark:hover:bg-white/10"
           >
             <MessageCircle className="w-6 h-6" />
           </Link>
@@ -478,7 +476,7 @@ export default function AppLayout() {
           end
           className={({ isActive }) =>
             `ig-tap p-2.5 rounded-2xl ${
-              isActive ? 'bg-neutral-100 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+              isActive ? 'bg-neutral-200/70 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
             }`
           }
         >
@@ -489,7 +487,7 @@ export default function AppLayout() {
           to="/explore"
           className={({ isActive }) =>
             `ig-tap p-2.5 rounded-2xl ${
-              isActive ? 'bg-neutral-100 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+              isActive ? 'bg-neutral-200/70 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
             }`
           }
         >
@@ -509,7 +507,7 @@ export default function AppLayout() {
           to="/reels"
           className={({ isActive }) =>
             `ig-tap p-2.5 rounded-2xl ${
-              isActive ? 'bg-neutral-100 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+              isActive ? 'bg-neutral-200/70 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
             }`
           }
         >
@@ -527,6 +525,64 @@ export default function AppLayout() {
           <Avatar src={profile?.avatar_url} username={profile?.username} size="xs" />
         </NavLink>
       </nav>
+
+      {/* Global App Theme Picker Modal (6 Themes) */}
+      {themeModalOpen && (
+        <div
+          onClick={() => setThemeModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-[#12141f] text-black dark:text-white rounded-3xl border border-ig-borderLight dark:border-white/15 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold flex items-center gap-2">
+                <Palette className="w-5 h-5 text-pink-400" /> App Theme
+              </h2>
+              <button type="button" onClick={() => setThemeModalOpen(false)}>
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-ig-mutedDark">
+              Choose a theme for your entire app. Chats without a custom chat theme will automatically match this theme.
+            </p>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {APP_THEMES.map((t) => {
+                const selected = appThemeId === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setAppThemeId(t.id);
+                      toast.success(`App theme: ${t.name} ${t.emoji}`);
+                    }}
+                    className={`ig-tap p-3 rounded-2xl border text-left flex items-center justify-between transition-all ${
+                      selected
+                        ? 'border-ig-blue ring-2 ring-ig-blue/40'
+                        : 'border-ig-borderLight dark:border-white/10'
+                    }`}
+                    style={{ backgroundColor: t.bg, color: t.isDark ? '#f8fafc' : '#0f172a' }}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">
+                        {t.emoji} {t.name}
+                      </p>
+                      <span
+                        className="inline-block w-8 h-2 rounded-full mt-1.5"
+                        style={{ background: t.bubbleMine }}
+                      />
+                    </div>
+                    {selected && <Check className="w-4 h-4 text-ig-blue shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       <CreatePostModal
         isOpen={createOpen}

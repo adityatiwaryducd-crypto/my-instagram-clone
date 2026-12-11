@@ -1,67 +1,142 @@
-import { User } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { supabase } from '../lib/supabase';
+import StoryViewerModal from './StoryViewerModal';
 
-const SIZE_MAP = {
-  xs: { outer: 'w-7 h-7', icon: 'w-3.5 h-3.5', pad: 'p-[1.5px]' },
-  sm: { outer: 'w-9 h-9', icon: 'w-4 h-4', pad: 'p-[2px]' },
-  md: { outer: 'w-11 h-11', icon: 'w-5 h-5', pad: 'p-[2px]' },
-  lg: { outer: 'w-16 h-16', icon: 'w-7 h-7', pad: 'p-[2.5px]' },
-  xl: { outer: 'w-20 h-20', icon: 'w-9 h-9', pad: 'p-[3px]' },
+const SIZE_CLASSES = {
+  xs: 'w-7 h-7 text-xs',
+  sm: 'w-9 h-9 text-sm',
+  md: 'w-11 h-11 text-base',
+  lg: 'w-16 h-16 text-xl',
+  xl: 'w-20 h-20 md:w-24 md:h-24 text-2xl',
 };
 
 export default function Avatar({
   src,
-  username,
-  size = 'sm',
+  username = 'U',
+  userId = null,
+  size = 'md',
   hasStory = false,
-  to,
-  onClick,
-  className = '',
+  to = null,
+  onClick = null,
 }) {
-  const s = SIZE_MAP[size] || SIZE_MAP.sm;
+  const navigate = useNavigate();
+  const [storyGroup, setStoryGroup] = useState(null);
+  const [checkingStory, setCheckingStory] = useState(false);
 
-  const content = (
+  const initial = (username || 'U').charAt(0).toUpperCase();
+  const sizeClass = SIZE_CLASSES[size] || SIZE_CLASSES.md;
+
+  const profileDestination =
+    to || (username && username !== 'U' ? `/profile/${username}` : null);
+
+  const handleSmartClick = async (e) => {
+    if (onClick) {
+      onClick(e);
+      return;
+    }
+
+    if (!userId && !profileDestination) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (checkingStory) return;
+    setCheckingStory(true);
+
+    try {
+      let targetUserId = userId;
+      let targetProfile = { id: userId, username, avatar_url: src };
+
+      if (!targetUserId && username && username !== 'U') {
+        const { data: prof } = await supabase
+          .from('profiles')
+          .select('id, username, full_name, avatar_url')
+          .eq('username', username)
+          .maybeSingle();
+
+        if (prof) {
+          targetUserId = prof.id;
+          targetProfile = prof;
+        }
+      }
+
+      if (targetUserId) {
+        const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        const { data: activeStories } = await supabase
+          .from('stories')
+          .select('*')
+          .eq('user_id', targetUserId)
+          .gt('created_at', since24h)
+          .order('created_at', { ascending: true });
+
+        if (activeStories && activeStories.length > 0) {
+          setStoryGroup({
+            user: targetProfile,
+            stories: activeStories,
+          });
+          setCheckingStory(false);
+          return;
+        }
+      }
+    } catch {
+      // Fallback to profile page if query fails
+    }
+
+    setCheckingStory(false);
+    if (profileDestination) {
+      navigate(profileDestination);
+    }
+  };
+
+  const inner = src ? (
+    <img
+      src={src}
+      alt={username}
+      className={`${sizeClass} rounded-full object-cover bg-neutral-200 dark:bg-neutral-800`}
+    />
+  ) : (
     <div
-      className={`${s.outer} rounded-full shrink-0 ${
-        hasStory
-          ? `ig-story-ring ${s.pad}`
-          : 'bg-neutral-200 dark:bg-neutral-800 p-[1px]'
-      } ${className}`}
+      className={`${sizeClass} rounded-full bg-gradient-to-tr from-amber-500 via-pink-500 to-purple-600 text-white font-semibold flex items-center justify-center select-none`}
     >
-      <div className="w-full h-full rounded-full bg-white dark:bg-black p-[1.5px] flex items-center justify-center overflow-hidden">
-        <div className="w-full h-full rounded-full bg-neutral-100 dark:bg-ig-elevated flex items-center justify-center overflow-hidden">
-          {src ? (
-            <img
-              src={src}
-              alt={username || 'User avatar'}
-              className="w-full h-full object-cover"
-              loading="lazy"
-            />
-          ) : (
-            <User
-              className={`${s.icon} text-ig-mutedLight dark:text-ig-mutedDark`}
-            />
-          )}
-        </div>
-      </div>
+      {initial}
     </div>
   );
 
-  if (to) {
-    return (
-      <Link to={to} className="inline-flex shrink-0" onClick={onClick}>
-        {content}
-      </Link>
-    );
-  }
+  const wrapped = hasStory ? (
+    <div className="p-[2px] rounded-full bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-600 inline-flex shrink-0">
+      <div className="p-[2px] rounded-full bg-white dark:bg-[#07080c] inline-flex">
+        {inner}
+      </div>
+    </div>
+  ) : (
+    <div className="inline-flex shrink-0">{inner}</div>
+  );
 
-  if (onClick) {
-    return (
-      <button type="button" onClick={onClick} className="inline-flex shrink-0">
-        {content}
-      </button>
-    );
-  }
+  return (
+    <>
+      {onClick ? (
+        <button type="button" onClick={onClick} className="ig-tap inline-flex shrink-0">
+          {wrapped}
+        </button>
+      ) : profileDestination || userId ? (
+        <Link
+          to={profileDestination || '#'}
+          onClick={handleSmartClick}
+          className="ig-tap inline-flex shrink-0"
+        >
+          {wrapped}
+        </Link>
+      ) : (
+        wrapped
+      )}
 
-  return content;
+      {storyGroup && (
+        <StoryViewerModal
+          group={storyGroup}
+          onClose={() => setStoryGroup(null)}
+        />
+      )}
+    </>
+  );
 }

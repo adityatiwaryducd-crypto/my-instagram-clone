@@ -3,12 +3,17 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Camera,
+  Check,
   CornerUpLeft,
+  Download,
   Film,
   Image as ImageIcon,
   Loader2,
+  Maximize2,
   MessageCircle,
   Music2,
+  Palette,
+  Pencil,
   Play,
   Search,
   Send,
@@ -17,11 +22,69 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import { supabase, uploadMediaToBucket } from '../lib/supabase';
 import Avatar from '../components/Avatar';
 import NotesBar from '../components/NotesBar';
 
 const MESSAGE_REACTIONS = ['👍', '❤️', '😂', '😮', '😢'];
+
+export const CHAT_THEMES = [
+  {
+    id: 'default',
+    name: 'Default (App Theme)',
+    emoji: '✨',
+    bgStyle: null,
+    bubbleMine: null,
+    bubbleTheirs: null,
+    isDark: null,
+  },
+  {
+    id: 'love',
+    name: 'Love & Romance',
+    emoji: '❤️',
+    bgStyle: 'radial-gradient(circle at top right, #4c0519, #190512 65%, #090308)',
+    bubbleMine: 'linear-gradient(135deg, #f43f5e, #db2777)',
+    bubbleTheirs: 'rgba(255, 228, 230, 0.16)',
+    isDark: true,
+  },
+  {
+    id: 'happy',
+    name: 'Happy Sunshine',
+    emoji: '☀️',
+    bgStyle: 'linear-gradient(160deg, #fef3c7, #ffedd5 55%, #fef9c3)',
+    bubbleMine: 'linear-gradient(135deg, #f59e0b, #ea580c)',
+    bubbleTheirs: '#ffffff',
+    isDark: false,
+  },
+  {
+    id: 'midnight',
+    name: 'Midnight Galaxy',
+    emoji: '🌌',
+    bgStyle: 'radial-gradient(circle at bottom left, #1e1b4b, #090d16 70%)',
+    bubbleMine: 'linear-gradient(135deg, #6366f1, #8b5cf6)',
+    bubbleTheirs: 'rgba(255, 255, 255, 0.12)',
+    isDark: true,
+  },
+  {
+    id: 'ocean',
+    name: 'Ocean Lagoon',
+    emoji: '🌊',
+    bgStyle: 'linear-gradient(165deg, #042f2e, #082f49 60%, #020617)',
+    bubbleMine: 'linear-gradient(135deg, #06b6d4, #0284c7)',
+    bubbleTheirs: 'rgba(207, 250, 254, 0.14)',
+    isDark: true,
+  },
+  {
+    id: 'sunset',
+    name: 'Sunset Glow',
+    emoji: '🌅',
+    bgStyle: 'linear-gradient(155deg, #431407, #4a044e 60%, #0f0714)',
+    bubbleMine: 'linear-gradient(135deg, #fb7185, #f97316)',
+    bubbleTheirs: 'rgba(255, 237, 213, 0.15)',
+    isDark: true,
+  },
+];
 
 function formatLastSeen(lastSeenStr, fallbackUsername) {
   if (!lastSeenStr) return `@${fallbackUsername}`;
@@ -46,6 +109,7 @@ function formatMessageSeenTime(seenAtStr, createdAtStr) {
 
 export default function DirectMessagesPage() {
   const { user, profile } = useAuth();
+  const { appTheme } = useTheme();
   const [searchParams] = useSearchParams();
   const bottomRef = useRef(null);
   const cameraInputRef = useRef(null);
@@ -54,6 +118,7 @@ export default function DirectMessagesPage() {
   const typingTimeoutRef = useRef(null);
 
   const [users, setUsers] = useState([]);
+  const [storyUserIds, setStoryUserIds] = useState(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [activePartner, setActivePartner] = useState(null);
   const [messages, setMessages] = useState([]);
@@ -61,6 +126,7 @@ export default function DirectMessagesPage() {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [downloadingMedia, setDownloadingMedia] = useState(false);
   const [, setTimeTick] = useState(0);
 
   // Real-time Online, Typing & Last Seen states
@@ -68,11 +134,15 @@ export default function DirectMessagesPage() {
   const [partnerTyping, setPartnerTyping] = useState(false);
   const [partnerLastSeen, setPartnerLastSeen] = useState(null);
 
+  // Reply, Edit, Reaction, Full-Screen Media Viewer & Per-Chat Theme states
   const [replyingTo, setReplyingTo] = useState(null);
+  const [editingMessage, setEditingMessage] = useState(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState(null);
   const [playingSharedReel, setPlayingSharedReel] = useState(null);
+  const [fullScreenMedia, setFullScreenMedia] = useState(null); // { url, type }
+  const [chatThemeId, setChatThemeId] = useState('default');
+  const [chatThemePickerOpen, setChatThemePickerOpen] = useState(false);
 
-  // Refresh relative "Seen Xm ago" & "Active Xm ago" labels every 30 seconds
   useEffect(() => {
     const t = setInterval(() => setTimeTick((n) => n + 1), 30000);
     return () => clearInterval(t);
@@ -80,14 +150,25 @@ export default function DirectMessagesPage() {
 
   const loadUsers = useCallback(async () => {
     if (!user?.id) return;
-    const { data } = await supabase
-      .from('profiles')
-      .select('id, username, full_name, avatar_url, last_seen')
-      .neq('id', user.id)
-      .limit(50);
+    const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+
+    const [{ data }, { data: activeStories }] = await Promise.all([
+      supabase
+        .from('profiles')
+        .select('id, username, full_name, avatar_url, last_seen')
+        .neq('id', user.id)
+        .limit(50),
+      supabase
+        .from('stories')
+        .select('user_id')
+        .gt('created_at', since24h),
+    ]);
 
     const list = data || [];
     setUsers(list);
+    if (activeStories) {
+      setStoryUserIds(new Set(activeStories.map((s) => s.user_id)));
+    }
 
     const preselectUsername = searchParams.get('user');
     if (preselectUsername) {
@@ -150,6 +231,63 @@ export default function DirectMessagesPage() {
     return () => clearInterval(timer);
   }, [activePartner?.id]);
 
+  // Load & sync Per-Chat Theme safely
+  useEffect(() => {
+    if (!user?.id || !activePartner?.id) {
+      setChatThemeId('default');
+      return;
+    }
+
+    const roomId = [user.id, activePartner.id].sort().join('_');
+    const localSaved = localStorage.getItem(`ig_chat_theme_${roomId}`);
+    setChatThemeId(localSaved || 'default');
+
+    supabase
+      .from('chat_themes')
+      .select('theme_id')
+      .eq('room_id', roomId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data?.theme_id) {
+          setChatThemeId(data.theme_id);
+          localStorage.setItem(`ig_chat_theme_${roomId}`, data.theme_id);
+        }
+      });
+
+    const themeSub = supabase
+      .channel(`chat-theme-sync-${roomId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'chat_themes' },
+        (payload) => {
+          if (payload.new?.room_id === roomId && payload.new?.theme_id) {
+            setChatThemeId(payload.new.theme_id);
+            localStorage.setItem(`ig_chat_theme_${roomId}`, payload.new.theme_id);
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(themeSub);
+    };
+  }, [user?.id, activePartner?.id]);
+
+  const handleSelectChatTheme = async (themeId) => {
+    if (!user?.id || !activePartner?.id) return;
+    const roomId = [user.id, activePartner.id].sort().join('_');
+    setChatThemeId(themeId);
+    setChatThemePickerOpen(false);
+    localStorage.setItem(`ig_chat_theme_${roomId}`, themeId);
+
+    const chosen = CHAT_THEMES.find((t) => t.id === themeId);
+    toast.success(`Chat theme: ${chosen?.name || 'Updated'} ${chosen?.emoji || ''}`);
+
+    await supabase
+      .from('chat_themes')
+      .upsert({ room_id: roomId, theme_id: themeId, updated_at: new Date().toISOString() });
+  };
+
   // 1-on-1 Typing Broadcast Channel
   useEffect(() => {
     setPartnerTyping(false);
@@ -202,6 +340,7 @@ export default function DirectMessagesPage() {
     }
   };
 
+  // Fetch latest 1000 messages in reverse order and reverse locally so newer chats NEVER disappear
   const loadConversation = useCallback(async () => {
     if (!user?.id || !activePartner?.id) return;
     setLoadingMessages(true);
@@ -211,16 +350,17 @@ export default function DirectMessagesPage() {
       .or(
         `and(sender_id.eq.${user.id},receiver_id.eq.${activePartner.id}),and(sender_id.eq.${activePartner.id},receiver_id.eq.${user.id})`
       )
-      .order('created_at', { ascending: true })
-      .limit(120);
+      .order('created_at', { ascending: false })
+      .limit(1000);
 
     if (!error && data) {
+      const chronological = [...data].reverse();
       const nowIso = new Date().toISOString();
-      const unreadIds = data
+      const unreadIds = chronological
         .filter((m) => m.sender_id === activePartner.id && !m.is_seen)
         .map((m) => m.id);
 
-      const hydrated = data.map((m) =>
+      const hydrated = chronological.map((m) =>
         unreadIds.includes(m.id) ? { ...m, is_seen: true, seen_at: nowIso } : m
       );
       setMessages(hydrated);
@@ -230,7 +370,15 @@ export default function DirectMessagesPage() {
           .from('messages')
           .update({ is_seen: true, seen_at: nowIso })
           .in('id', unreadIds)
-          .then(() => {});
+          .then(({ error: seenErr }) => {
+            if (seenErr) {
+              supabase
+                .from('messages')
+                .update({ is_seen: true })
+                .in('id', unreadIds)
+                .then(() => {});
+            }
+          });
       }
     }
     setLoadingMessages(false);
@@ -238,6 +386,8 @@ export default function DirectMessagesPage() {
 
   useEffect(() => {
     setReplyingTo(null);
+    setEditingMessage(null);
+    setDraft('');
     setReactionPickerMsgId(null);
     loadConversation();
   }, [loadConversation]);
@@ -274,7 +424,15 @@ export default function DirectMessagesPage() {
                 .from('messages')
                 .update({ is_seen: true, seen_at: nowIso })
                 .eq('id', msg.id)
-                .then(() => {});
+                .then(({ error: seenErr }) => {
+                  if (seenErr) {
+                    supabase
+                      .from('messages')
+                      .update({ is_seen: true })
+                      .eq('id', msg.id)
+                      .then(() => {});
+                  }
+                });
             }
           }
         }
@@ -304,6 +462,38 @@ export default function DirectMessagesPage() {
     clearTimeout(typingTimeoutRef.current);
     broadcastTyping(false);
 
+    if (editingMessage) {
+      const targetMsg = editingMessage;
+      setEditingMessage(null);
+      setDraft('');
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === targetMsg.id ? { ...m, content: clean, is_edited: true } : m
+        )
+      );
+
+      let { error } = await supabase
+        .from('messages')
+        .update({ content: clean, is_edited: true })
+        .eq('id', targetMsg.id);
+
+      if (error) {
+        const retry = await supabase
+          .from('messages')
+          .update({ content: clean })
+          .eq('id', targetMsg.id);
+        error = retry.error;
+      }
+
+      if (error) {
+        toast.error(error.message || 'Could not edit message.');
+      } else {
+        toast.success('Message edited');
+      }
+      return;
+    }
+
     setSending(true);
     setDraft('');
     const currentReply = replyingTo;
@@ -320,6 +510,7 @@ export default function DirectMessagesPage() {
       reply_to_sender: currentReply?.senderName || null,
       is_seen: false,
       seen_at: null,
+      is_edited: false,
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimistic]);
@@ -391,6 +582,29 @@ export default function DirectMessagesPage() {
     }
   };
 
+  const handleDownloadMedia = async (url, type = 'image') => {
+    if (!url || downloadingMedia) return;
+    setDownloadingMedia(true);
+    try {
+      const response = await fetch(url);
+      const blob = await response.blob();
+      const blobUrl = URL.createObjectURL(blob);
+      const ext = type === 'video' ? 'mp4' : 'jpg';
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = `instagram-${Date.now()}.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(blobUrl);
+      toast.success('Saved to your device!');
+    } catch {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } finally {
+      setDownloadingMedia(false);
+    }
+  };
+
   const handleToggleReaction = async (msg, emoji) => {
     setReactionPickerMsgId(null);
     const nextReaction = msg.reaction === emoji ? null : emoji;
@@ -408,18 +622,27 @@ export default function DirectMessagesPage() {
     );
   });
 
-  // Determine Active Partner's Live Status
   const isPartnerOnline = Boolean(
     activePartner &&
       (onlineUserIds.has(activePartner.id) ||
         (partnerLastSeen && Date.now() - new Date(partnerLastSeen).getTime() < 45000))
   );
 
-  // Latest message in the thread (used to show "Seen just now" / "Seen 2m ago" right below the read message)
   const lastMessageInThread = messages[messages.length - 1];
 
+  const selectedChatTheme = CHAT_THEMES.find((t) => t.id === chatThemeId) || CHAT_THEMES[0];
+  const hasCustomChatTheme = selectedChatTheme.id !== 'default';
+  const effectiveChatIsDark = hasCustomChatTheme ? selectedChatTheme.isDark : appTheme.isDark;
+  const effectiveChatBg = hasCustomChatTheme ? selectedChatTheme.bgStyle : appTheme.bg;
+  const effectiveMyBubble = hasCustomChatTheme
+    ? selectedChatTheme.bubbleMine
+    : appTheme.bubbleMine;
+
   return (
-    <div className="w-full max-w-4xl mx-auto h-[calc(100dvh-7rem)] md:h-[calc(100dvh-2rem)] md:my-4 border-0 sm:border border-ig-borderLight dark:border-white/15 sm:rounded-3xl overflow-hidden flex bg-white dark:bg-[#07080c] shadow-2xl">
+    <div
+      style={{ backgroundColor: appTheme.bg }}
+      className="w-full max-w-4xl mx-auto h-[calc(100dvh-7rem)] md:h-[calc(100dvh-2rem)] md:my-4 border-0 sm:border border-ig-borderLight dark:border-white/15 sm:rounded-3xl overflow-hidden flex shadow-2xl"
+    >
       {/* Left Sidebar: Notes + People List */}
       <div
         className={`w-full md:w-80 border-r border-ig-borderLight dark:border-white/10 flex flex-col ${
@@ -427,7 +650,9 @@ export default function DirectMessagesPage() {
         }`}
       >
         <div className="h-14 px-4 border-b border-ig-borderLight dark:border-white/10 flex items-center justify-between shrink-0">
-          <h1 className="text-base font-bold">@{profile?.username}</h1>
+          <Link to="/profile" className="text-base font-bold hover:opacity-80">
+            @{profile?.username}
+          </Link>
           <span className="text-xs text-ig-blue font-semibold">Direct</span>
         </div>
 
@@ -441,7 +666,7 @@ export default function DirectMessagesPage() {
               placeholder="Search people to chat..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-neutral-100 dark:bg-white/5 focus:outline-none"
+              className="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-neutral-200/60 dark:bg-white/5 focus:outline-none"
             />
           </div>
         </div>
@@ -458,20 +683,34 @@ export default function DirectMessagesPage() {
                 (u.last_seen && Date.now() - new Date(u.last_seen).getTime() < 45000);
 
               return (
-                <button
+                <div
                   key={u.id}
-                  type="button"
                   onClick={() => setActivePartner(u)}
-                  className={`ig-tap w-full px-4 py-3 flex items-center gap-3 text-left hover:bg-neutral-50 dark:hover:bg-white/5 ${
-                    activePartner?.id === u.id ? 'bg-neutral-100 dark:bg-white/10' : ''
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => e.key === 'Enter' && setActivePartner(u)}
+                  className={`ig-tap w-full px-4 py-3 flex items-center gap-3 text-left cursor-pointer hover:bg-neutral-200/40 dark:hover:bg-white/5 ${
+                    activePartner?.id === u.id ? 'bg-neutral-200/60 dark:bg-white/10' : ''
                   }`}
                 >
-                  <div className="relative shrink-0">
-                    <Avatar src={u.avatar_url} username={u.username} size="md" />
+                  {/* Clicking Avatar opens Story (if active) OR User's Profile Page directly */}
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="relative shrink-0"
+                  >
+                    <Avatar
+                      src={u.avatar_url}
+                      username={u.username}
+                      userId={u.id}
+                      hasStory={storyUserIds.has(u.id)}
+                      size="md"
+                    />
                     {userIsOnline && (
-                      <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#07080c]" />
+                      <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#07080c] pointer-events-none" />
                     )}
                   </div>
+
+                  {/* Clicking Name/Row opens 1-on-1 Chat */}
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold truncate">
                       {u.full_name || u.username}
@@ -488,7 +727,7 @@ export default function DirectMessagesPage() {
                         : formatLastSeen(u.last_seen, u.username)}
                     </p>
                   </div>
-                </button>
+                </div>
               );
             })
           )}
@@ -497,15 +736,19 @@ export default function DirectMessagesPage() {
 
       {/* Right Pane: FULL FIXED SCREEN 1-on-1 Chat */}
       <div
+        style={{
+          background: effectiveChatBg,
+          color: effectiveChatIsDark ? '#f1f5f9' : '#0f172a',
+        }}
         className={`${
           activePartner
-            ? 'fixed inset-0 z-40 h-[100dvh] w-full md:static md:z-auto md:h-full md:flex-1 flex flex-col bg-white dark:bg-[#07080c] overflow-hidden'
-            : 'hidden md:flex md:flex-1 flex-col bg-white dark:bg-[#07080c]'
+            ? 'fixed inset-0 z-40 h-[100dvh] w-full md:static md:z-auto md:h-full md:flex-1 flex flex-col overflow-hidden transition-all duration-300'
+            : 'hidden md:flex md:flex-1 flex-col'
         }`}
       >
         {!activePartner ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center p-6 space-y-2">
-            <div className="w-16 h-16 rounded-full border-2 border-black dark:border-white/40 flex items-center justify-center">
+            <div className="w-16 h-16 rounded-full border-2 border-current/40 flex items-center justify-center">
               <MessageCircle className="w-8 h-8" />
             </div>
             <h2 className="text-lg font-bold">Your Messages</h2>
@@ -516,61 +759,73 @@ export default function DirectMessagesPage() {
         ) : (
           <>
             {/* Fixed Top Chat Header */}
-            <div className="h-14 px-3.5 border-b border-ig-borderLight dark:border-white/10 ig-glass flex items-center gap-3 shrink-0">
+            <div className="h-14 px-3.5 border-b border-black/10 dark:border-white/10 backdrop-blur-md bg-black/10 flex items-center gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setActivePartner(null)}
-                className="ig-tap p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-white/10"
+                className="ig-tap p-1.5 rounded-full hover:bg-white/10"
               >
                 <ArrowLeft className="w-5 h-5" />
               </button>
 
+              {/* Avatar opens Story (if active) OR Partner's Profile Page */}
               <div className="relative shrink-0">
                 <Avatar
                   src={activePartner.avatar_url}
                   username={activePartner.username}
+                  userId={activePartner.id}
+                  hasStory={storyUserIds.has(activePartner.id)}
                   size="sm"
-                  to={`/profile/${activePartner.username}`}
                 />
                 {isPartnerOnline && (
                   <span
                     title="Online"
-                    className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-[#0c0e16]"
+                    className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-[#0c0e16] pointer-events-none"
                   />
                 )}
               </div>
 
               <Link to={`/profile/${activePartner.username}`} className="min-w-0 flex-1">
-                <p className="text-sm font-bold truncate">
+                <p className="text-[15px] font-bold truncate">
                   {activePartner.full_name || activePartner.username}
                 </p>
 
                 {partnerTyping ? (
-                  <p className="text-[11px] font-semibold text-emerald-400 animate-pulse truncate">
+                  <p className="text-xs font-semibold text-emerald-400 animate-pulse truncate">
                     Typing...
                   </p>
                 ) : isPartnerOnline ? (
-                  <p className="text-[11px] font-semibold text-emerald-400 truncate">
+                  <p className="text-xs font-semibold text-emerald-400 truncate">
                     Online
                   </p>
                 ) : (
-                  <p className="text-[11px] text-ig-mutedDark truncate">
+                  <p className="text-xs opacity-70 truncate">
                     {formatLastSeen(partnerLastSeen, activePartner.username)}
                   </p>
                 )}
               </Link>
+
+              <button
+                type="button"
+                onClick={() => setChatThemePickerOpen(true)}
+                title="Change Chat Theme"
+                className="ig-tap px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-xs font-semibold shrink-0"
+              >
+                <Palette className="w-4 h-4 text-pink-400" />
+                <span>{selectedChatTheme.emoji}</span>
+              </button>
             </div>
 
             {/* Scrollable Messages Area */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-3 overscroll-contain">
+            <div className="flex-1 overflow-y-auto p-4 space-y-3.5 overscroll-contain">
               {loadingMessages ? (
                 <div className="py-12 flex justify-center">
                   <Loader2 className="w-6 h-6 animate-spin text-ig-blue" />
                 </div>
               ) : messages.length === 0 ? (
-                <div className="py-16 text-center space-y-1">
-                  <p className="text-sm font-semibold">Say hi to @{activePartner.username} 👋</p>
-                  <p className="text-xs text-ig-mutedDark">
+                <div className="py-16 text-center space-y-1.5">
+                  <p className="text-base font-semibold">Say hi to @{activePartner.username} 👋</p>
+                  <p className="text-xs opacity-70">
                     Send messages, camera shots, note replies & reels in real time.
                   </p>
                 </div>
@@ -595,7 +850,7 @@ export default function DirectMessagesPage() {
                     >
                       {m.reply_to_text && (
                         <div
-                          className={`text-[10px] text-ig-mutedDark flex flex-col ${
+                          className={`text-xs opacity-75 flex flex-col ${
                             isMine ? 'items-end pr-2' : 'items-start pl-2'
                           }`}
                         >
@@ -606,7 +861,7 @@ export default function DirectMessagesPage() {
                               ? `Replied to @${m.reply_to_sender}`
                               : 'Replied to you'}
                           </span>
-                          <div className="mt-0.5 px-3 py-1.5 rounded-2xl bg-neutral-200/70 dark:bg-white/10 text-xs text-neutral-600 dark:text-neutral-300 max-w-[220px] truncate border-l-2 border-ig-blue">
+                          <div className="mt-0.5 px-3.5 py-1.5 rounded-2xl bg-black/20 text-[13px] max-w-[240px] truncate border-l-2 border-ig-blue">
                             {m.reply_to_text}
                           </div>
                         </div>
@@ -618,10 +873,10 @@ export default function DirectMessagesPage() {
                             isMine ? 'items-end' : 'items-start'
                           } space-y-1`}
                         >
-                          <span className="text-[11px] text-ig-mutedDark px-1">
+                          <span className="text-xs opacity-75 px-1">
                             {isMine ? 'Replied to their note' : 'Replied to your note'}
                           </span>
-                          <div className="px-3.5 py-2.5 rounded-2xl bg-neutral-200/80 dark:bg-[#1b1e2b] border border-white/10 text-xs space-y-1 max-w-[230px]">
+                          <div className="px-4 py-2.5 rounded-2xl bg-black/25 border border-white/10 text-sm space-y-1 max-w-[250px]">
                             {m.note_song_title && (
                               <p className="font-semibold text-ig-blue flex items-center gap-1 truncate">
                                 <Music2 className="w-3.5 h-3.5 shrink-0" />
@@ -631,11 +886,7 @@ export default function DirectMessagesPage() {
                                 </span>
                               </p>
                             )}
-                            {m.note_preview && (
-                              <p className="text-neutral-700 dark:text-slate-200">
-                                {m.note_preview}
-                              </p>
-                            )}
+                            {m.note_preview && <p>{m.note_preview}</p>}
                           </div>
                         </div>
                       )}
@@ -674,56 +925,123 @@ export default function DirectMessagesPage() {
                         </button>
                       )}
 
+                      {/* Photo / Video Message — Tap to Open Full Screen + Download */}
                       {hasMedia && (
-                        <div className="max-w-[230px] rounded-2xl overflow-hidden border border-white/15 bg-black shadow-md">
+                        <div className="relative max-w-[245px] rounded-2xl overflow-hidden border border-white/15 bg-black shadow-md group/media">
                           {m.media_type === 'video' ? (
-                            <video
-                              src={m.media_url}
-                              controls
-                              playsInline
-                              className="w-full max-h-64 object-contain"
-                            />
+                            <div
+                              onClick={() =>
+                                setFullScreenMedia({ url: m.media_url, type: 'video' })
+                              }
+                              className="relative cursor-pointer"
+                            >
+                              <video
+                                src={m.media_url}
+                                playsInline
+                                muted
+                                className="w-full max-h-64 object-cover"
+                              />
+                              <div className="absolute inset-0 bg-black/25 flex items-center justify-center">
+                                <div className="w-11 h-11 rounded-full bg-black/60 backdrop-blur-xs flex items-center justify-center text-white">
+                                  <Play className="w-5 h-5 fill-white ml-0.5" />
+                                </div>
+                              </div>
+                            </div>
                           ) : (
-                            <img
-                              src={m.media_url}
-                              alt="Shared media"
-                              className="w-full max-h-64 object-cover"
-                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFullScreenMedia({ url: m.media_url, type: 'image' })
+                              }
+                              className="block w-full text-left relative cursor-pointer"
+                            >
+                              <img
+                                src={m.media_url}
+                                alt="Shared media"
+                                className="w-full max-h-64 object-cover hover:opacity-95 transition-opacity"
+                              />
+                              <span className="absolute bottom-2 right-2 p-1.5 rounded-full bg-black/60 text-white opacity-85">
+                                <Maximize2 className="w-3.5 h-3.5" />
+                              </span>
+                            </button>
                           )}
+
+                          {/* Quick Download icon button on media bubble */}
+                          <button
+                            type="button"
+                            title="Download to phone"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDownloadMedia(m.media_url, m.media_type);
+                            }}
+                            className="ig-tap absolute top-2 right-2 p-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white backdrop-blur-xs"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       )}
 
                       {showTextBubble && (
                         <div
-                          className={`flex items-center gap-1.5 max-w-[82%] ${
+                          className={`flex items-center gap-1.5 max-w-[84%] ${
                             isMine ? 'flex-row-reverse' : 'flex-row'
                           }`}
                         >
                           <div
                             onDoubleClick={() => handleToggleReaction(m, '❤️')}
-                            className={`px-3.5 py-2 rounded-2xl text-sm break-words shadow-xs ${
+                            style={
                               isMine
-                                ? 'bg-gradient-to-r from-[#7c3aed] to-[#2563eb] text-white rounded-br-xs'
-                                : 'bg-neutral-100 dark:bg-[#191c26] text-black dark:text-slate-100 border border-white/5 rounded-bl-xs'
+                                ? { background: effectiveMyBubble }
+                                : selectedChatTheme.bubbleTheirs
+                                ? { backgroundColor: selectedChatTheme.bubbleTheirs }
+                                : undefined
+                            }
+                            className={`px-4 py-2.5 rounded-2xl text-[15.5px] sm:text-base leading-relaxed font-normal tracking-[0.01em] break-words shadow-sm ${
+                              isMine
+                                ? 'text-white rounded-br-xs'
+                                : selectedChatTheme.bubbleTheirs
+                                ? 'rounded-bl-xs border border-black/5 dark:border-white/10'
+                                : 'bg-neutral-200/85 dark:bg-[#191c26] border border-white/10 rounded-bl-xs'
                             }`}
                           >
-                            {m.content}
+                            <span>{m.content}</span>
+                            {m.is_edited && (
+                              <span className="block text-[10px] opacity-70 mt-0.5">
+                                (edited)
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex items-center gap-1 opacity-70 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                          <div className="flex items-center gap-1 opacity-75 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+                            {isMine && !String(m.id).startsWith('temp-') && (
+                              <button
+                                type="button"
+                                title="Edit message"
+                                onClick={() => {
+                                  setReplyingTo(null);
+                                  setEditingMessage(m);
+                                  setDraft(m.content);
+                                }}
+                                className="ig-tap p-1.5 rounded-full hover:bg-white/15 opacity-75"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               title="Reply"
-                              onClick={() =>
+                              onClick={() => {
+                                setEditingMessage(null);
                                 setReplyingTo({
                                   id: m.id,
                                   text: m.content,
                                   senderName: isMine
                                     ? profile?.username
                                     : activePartner.username,
-                                })
-                              }
-                              className="ig-tap p-1 rounded-full hover:bg-neutral-200 dark:hover:bg-white/10 text-ig-mutedDark"
+                                });
+                              }}
+                              className="ig-tap p-1.5 rounded-full hover:bg-white/15 opacity-75"
                             >
                               <CornerUpLeft className="w-3.5 h-3.5" />
                             </button>
@@ -734,7 +1052,7 @@ export default function DirectMessagesPage() {
                               onClick={() =>
                                 setReactionPickerMsgId((id) => (id === m.id ? null : m.id))
                               }
-                              className="ig-tap p-1 rounded-full hover:bg-neutral-200 dark:hover:bg-white/10 text-ig-mutedDark"
+                              className="ig-tap p-1.5 rounded-full hover:bg-white/15 opacity-75"
                             >
                               <Smile className="w-3.5 h-3.5" />
                             </button>
@@ -743,7 +1061,7 @@ export default function DirectMessagesPage() {
                       )}
 
                       {reactionPickerMsgId === m.id && (
-                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-[#181b26] border border-white/15 shadow-lg">
+                        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-[#181b26] text-black dark:text-white border border-white/15 shadow-lg">
                           {MESSAGE_REACTIONS.map((em) => (
                             <button
                               key={em}
@@ -761,16 +1079,15 @@ export default function DirectMessagesPage() {
                         <button
                           type="button"
                           onClick={() => handleToggleReaction(m, m.reaction)}
-                          className="ig-tap -mt-1 px-2 py-0.5 rounded-full bg-neutral-200 dark:bg-[#1d202d] border border-white/15 text-xs shadow-xs"
+                          className="ig-tap -mt-1 px-2.5 py-0.5 rounded-full bg-black/25 border border-white/15 text-sm shadow-xs"
                         >
                           {m.reaction}
                         </button>
                       )}
 
-                      {/* Live Seen indicator right below the read message ("Seen just now" / "Seen 2m ago") */}
                       {isLatestMsg && m.is_seen && (
                         <span
-                          className={`text-[10px] text-ig-mutedDark ${
+                          className={`text-[11px] opacity-70 ${
                             isMine ? 'pr-1' : 'pl-1'
                           }`}
                         >
@@ -782,18 +1099,18 @@ export default function DirectMessagesPage() {
                 })
               )}
 
-              {/* Live Typing Bubble inside chat thread */}
               {partnerTyping && (
                 <div className="flex items-center gap-2">
                   <Avatar
                     src={activePartner.avatar_url}
                     username={activePartner.username}
+                    userId={activePartner.id}
                     size="xs"
                   />
-                  <div className="px-3.5 py-2 rounded-2xl bg-neutral-100 dark:bg-[#191c26] border border-white/5 text-xs text-ig-mutedDark flex items-center gap-1">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
+                  <div className="px-4 py-2.5 rounded-2xl bg-black/20 border border-white/10 text-xs flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce" />
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
                   </div>
                 </div>
               )}
@@ -801,15 +1118,26 @@ export default function DirectMessagesPage() {
               <div ref={bottomRef} />
             </div>
 
-            {replyingTo && (
-              <div className="px-4 py-2 bg-neutral-100 dark:bg-white/10 border-t border-white/10 flex items-center justify-between text-xs shrink-0">
+            {(replyingTo || editingMessage) && (
+              <div className="px-4 py-2 bg-black/25 backdrop-blur-md border-t border-white/10 flex items-center justify-between text-xs shrink-0">
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold text-ig-blue">
-                    Replying to @{replyingTo.senderName}
+                    {editingMessage
+                      ? 'Editing message'
+                      : `Replying to @${replyingTo.senderName}`}
                   </p>
-                  <p className="text-ig-mutedDark truncate">{replyingTo.text}</p>
+                  <p className="opacity-75 truncate text-sm">
+                    {editingMessage ? editingMessage.content : replyingTo.text}
+                  </p>
                 </div>
-                <button type="button" onClick={() => setReplyingTo(null)}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReplyingTo(null);
+                    setEditingMessage(null);
+                    if (editingMessage) setDraft('');
+                  }}
+                >
                   <X className="w-4 h-4" />
                 </button>
               </div>
@@ -818,7 +1146,7 @@ export default function DirectMessagesPage() {
             {/* Fixed Bottom Input Bar */}
             <form
               onSubmit={handleSendMessage}
-              className="p-2.5 px-3 border-t border-ig-borderLight dark:border-white/10 ig-glass flex items-center gap-2 shrink-0"
+              className="p-2.5 px-3 border-t border-black/10 dark:border-white/10 backdrop-blur-md bg-black/10 flex items-center gap-2 shrink-0"
             >
               <input
                 ref={cameraInputRef}
@@ -841,7 +1169,8 @@ export default function DirectMessagesPage() {
                 disabled={uploadingMedia}
                 onClick={() => cameraInputRef.current?.click()}
                 title="Open Camera"
-                className="ig-primary-btn p-2.5 rounded-full shrink-0 disabled:opacity-45"
+                style={{ background: effectiveMyBubble }}
+                className="p-2.5 rounded-full text-white shrink-0 disabled:opacity-45"
               >
                 {uploadingMedia ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -850,13 +1179,13 @@ export default function DirectMessagesPage() {
                 )}
               </button>
 
-              <div className="flex-1 flex items-center gap-2 px-3.5 py-2 rounded-full bg-neutral-100 dark:bg-white/10 border border-transparent focus-within:border-ig-blue/60">
+              <div className="flex-1 flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/15 border border-white/10 focus-within:border-ig-blue/60">
                 <input
                   type="text"
-                  placeholder="Message..."
+                  placeholder={editingMessage ? 'Edit your message...' : 'Message...'}
                   value={draft}
                   onChange={handleDraftChange}
-                  className="flex-1 bg-transparent text-sm focus:outline-none"
+                  className="flex-1 bg-transparent text-[15.5px] focus:outline-none placeholder:opacity-60"
                 />
 
                 <button
@@ -864,7 +1193,7 @@ export default function DirectMessagesPage() {
                   disabled={uploadingMedia}
                   onClick={() => galleryInputRef.current?.click()}
                   title="Send photo or video from gallery"
-                  className="ig-tap text-ig-mutedDark hover:text-ig-blue"
+                  className="ig-tap opacity-75 hover:opacity-100"
                 >
                   <ImageIcon className="w-5 h-5" />
                 </button>
@@ -873,14 +1202,135 @@ export default function DirectMessagesPage() {
               <button
                 type="submit"
                 disabled={!draft.trim() || sending}
-                className="ig-primary-btn p-2.5 rounded-full disabled:opacity-40 shrink-0"
+                style={{ background: effectiveMyBubble }}
+                className="p-2.5 rounded-full text-white disabled:opacity-40 shrink-0"
               >
-                <Send className="w-4 h-4" />
+                {editingMessage ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
               </button>
             </form>
           </>
         )}
       </div>
+
+      {/* Full-Screen Photo / Video Lightbox + Download Modal */}
+      {fullScreenMedia && (
+        <div
+          onClick={() => setFullScreenMedia(null)}
+          className="fixed inset-0 z-50 bg-black/95 flex flex-col justify-between p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-between text-white z-10"
+          >
+            <button
+              type="button"
+              onClick={() => setFullScreenMedia(null)}
+              className="ig-tap p-2.5 rounded-full bg-white/15 hover:bg-white/25"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <button
+              type="button"
+              disabled={downloadingMedia}
+              onClick={() =>
+                handleDownloadMedia(fullScreenMedia.url, fullScreenMedia.type)
+              }
+              className="ig-primary-btn px-4 py-2 rounded-full text-xs font-bold flex items-center gap-2 shadow-lg"
+            >
+              {downloadingMedia ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>Download</span>
+            </button>
+          </div>
+
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex-1 flex items-center justify-center overflow-hidden my-3"
+          >
+            {fullScreenMedia.type === 'video' ? (
+              <video
+                src={fullScreenMedia.url}
+                controls
+                autoPlay
+                playsInline
+                className="max-w-full max-h-[82vh] rounded-2xl object-contain"
+              />
+            ) : (
+              <img
+                src={fullScreenMedia.url}
+                alt="Full screen preview"
+                className="max-w-full max-h-[82vh] rounded-2xl object-contain"
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Per-Chat Theme Picker Modal (6 Themes) */}
+      {chatThemePickerOpen && activePartner && (
+        <div
+          onClick={() => setChatThemePickerOpen(false)}
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-white dark:bg-[#12141f] text-black dark:text-white rounded-3xl border border-ig-borderLight dark:border-white/15 p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold flex items-center gap-2">
+                <Palette className="w-5 h-5 text-pink-400" /> Chat Theme
+              </h2>
+              <button type="button" onClick={() => setChatThemePickerOpen(false)}>
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-ig-mutedDark">
+              Applies only to your chat with @{activePartner.username}.
+            </p>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {CHAT_THEMES.map((ct) => {
+                const selected = chatThemeId === ct.id;
+                const previewBg = ct.bgStyle || appTheme.bg;
+                const previewDark = ct.id === 'default' ? appTheme.isDark : ct.isDark;
+                const previewBubble = ct.bubbleMine || appTheme.bubbleMine;
+
+                return (
+                  <button
+                    key={ct.id}
+                    type="button"
+                    onClick={() => handleSelectChatTheme(ct.id)}
+                    style={{
+                      background: previewBg,
+                      color: previewDark ? '#f8fafc' : '#0f172a',
+                    }}
+                    className={`ig-tap p-3 rounded-2xl border text-left flex items-center justify-between transition-all ${
+                      selected
+                        ? 'border-ig-blue ring-2 ring-ig-blue/40'
+                        : 'border-ig-borderLight dark:border-white/10'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold truncate">
+                        {ct.emoji} {ct.name}
+                      </p>
+                      <span
+                        className="inline-block w-8 h-2 rounded-full mt-1.5"
+                        style={{ background: previewBubble }}
+                      />
+                    </div>
+                    {selected && <Check className="w-4 h-4 text-ig-blue shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Full-Screen Shared Reel Player Modal */}
       {playingSharedReel && (
