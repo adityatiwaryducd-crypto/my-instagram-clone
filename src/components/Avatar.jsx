@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import { Music2, X } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import StoryViewerModal from './StoryViewerModal';
 
 const SIZE_CLASSES = {
   xs: 'w-7 h-7 text-xs',
@@ -21,7 +21,9 @@ export default function Avatar({
   onClick = null,
 }) {
   const navigate = useNavigate();
+  const audioRef = useRef(null);
   const [storyGroup, setStoryGroup] = useState(null);
+  const [storyIndex, setStoryIndex] = useState(0);
   const [checkingStory, setCheckingStory] = useState(false);
 
   const initial = (username || 'U').charAt(0).toUpperCase();
@@ -29,6 +31,40 @@ export default function Avatar({
 
   const profileDestination =
     to || (username && username !== 'U' ? `/profile/${username}` : null);
+
+  useEffect(() => {
+    if (!storyGroup) {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = '';
+      }
+      return;
+    }
+
+    const currentStory = storyGroup.stories[storyIndex];
+    if (currentStory?.song_url) {
+      if (!audioRef.current) audioRef.current = new Audio();
+      const audio = audioRef.current;
+      audio.src = currentStory.song_url;
+      audio.currentTime = Number(currentStory.audio_start) || 0;
+      audio.play().catch(() => {});
+    } else if (audioRef.current) {
+      audioRef.current.pause();
+    }
+
+    return () => {
+      if (audioRef.current) audioRef.current.pause();
+    };
+  }, [storyGroup, storyIndex]);
+
+  const closeStory = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = '';
+    }
+    setStoryGroup(null);
+    setStoryIndex(0);
+  };
 
   const handleSmartClick = async (e) => {
     if (onClick) {
@@ -71,6 +107,7 @@ export default function Avatar({
           .order('created_at', { ascending: true });
 
         if (activeStories && activeStories.length > 0) {
+          setStoryIndex(0);
           setStoryGroup({
             user: targetProfile,
             stories: activeStories,
@@ -113,6 +150,8 @@ export default function Avatar({
     <div className="inline-flex shrink-0">{inner}</div>
   );
 
+  const activeStory = storyGroup?.stories?.[storyIndex];
+
   return (
     <>
       {onClick ? (
@@ -131,11 +170,109 @@ export default function Avatar({
         wrapped
       )}
 
-      {storyGroup && (
-        <StoryViewerModal
-          group={storyGroup}
-          onClose={() => setStoryGroup(null)}
-        />
+      {/* Built-in Story Viewer Modal (No external file required) */}
+      {storyGroup && activeStory && (
+        <div
+          onClick={closeStory}
+          className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center p-2 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-[390px] h-[85vh] rounded-3xl overflow-hidden bg-black border border-white/15 flex flex-col justify-between shadow-2xl"
+          >
+            {/* Top Progress Bars + User Info */}
+            <div className="absolute top-0 inset-x-0 z-20 p-3.5 bg-gradient-to-b from-black/80 to-transparent space-y-2.5">
+              <div className="flex gap-1">
+                {storyGroup.stories.map((s, idx) => (
+                  <div
+                    key={s.id}
+                    className="flex-1 h-1 rounded-full bg-white/30 overflow-hidden"
+                  >
+                    <div
+                      className={`h-full bg-white transition-all ${
+                        idx <= storyIndex ? 'w-full' : 'w-0'
+                      }`}
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex items-center justify-between text-white">
+                <Link
+                  to={`/profile/${storyGroup.user.username}`}
+                  onClick={closeStory}
+                  className="flex items-center gap-2"
+                >
+                  <span className="text-xs font-bold">
+                    @{storyGroup.user.username}
+                  </span>
+                </Link>
+
+                <button
+                  type="button"
+                  onClick={closeStory}
+                  className="p-1.5 rounded-full bg-black/50 hover:bg-black/75"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {activeStory.song_title && (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/50 text-white text-[11px]">
+                  <Music2 className="w-3 h-3 text-pink-400 animate-spin" />
+                  <span className="truncate max-w-[230px]">
+                    {activeStory.song_title} • {activeStory.song_artist}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Tap Left / Right to switch stories */}
+            <div className="relative flex-1 flex items-center justify-center bg-black">
+              {activeStory.media_type === 'video' ? (
+                <video
+                  src={activeStory.media_url}
+                  autoPlay
+                  playsInline
+                  muted={Boolean(activeStory.song_url)}
+                  onEnded={() => {
+                    if (storyIndex + 1 < storyGroup.stories.length) {
+                      setStoryIndex((i) => i + 1);
+                    } else {
+                      closeStory();
+                    }
+                  }}
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <img
+                  src={activeStory.media_url}
+                  alt="Story"
+                  className="w-full h-full object-contain"
+                />
+              )}
+
+              <button
+                type="button"
+                aria-label="Previous story"
+                onClick={() => setStoryIndex((i) => Math.max(0, i - 1))}
+                className="absolute inset-y-16 left-0 w-1/3"
+              />
+              <button
+                type="button"
+                aria-label="Next story"
+                onClick={() => {
+                  if (storyIndex + 1 < storyGroup.stories.length) {
+                    setStoryIndex((i) => i + 1);
+                  } else {
+                    closeStory();
+                  }
+                }}
+                className="absolute inset-y-16 right-0 w-2/3"
+              />
+            </div>
+          </div>
+        </div>
       )}
     </>
   );
