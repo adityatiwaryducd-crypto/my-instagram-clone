@@ -198,7 +198,7 @@ export default function HomeFeedPage() {
     <div className="w-full max-w-[470px] mx-auto pt-3 sm:pt-6 px-0 sm:px-4 overflow-x-hidden">
       <StoriesBar />
 
-      {/* Suggested for you (Disappears automatically once accepted!) */}
+      {/* Suggested for you (Avatar opens Profile directly, never Story) */}
       {suggestedUsers.length > 0 && (
         <section className="mx-3 sm:mx-0 mb-5 p-3.5 rounded-2xl border border-ig-borderLight dark:border-white/10 bg-neutral-50 dark:ig-card-glass">
           <div className="flex items-center justify-between mb-2.5">
@@ -220,6 +220,7 @@ export default function HomeFeedPage() {
                     src={u.avatar_url}
                     username={u.username}
                     size="md"
+                    disableStoryClick
                     to={`/profile/${u.username}`}
                   />
                   <p className="text-xs font-bold mt-2 truncate w-full">{u.username}</p>

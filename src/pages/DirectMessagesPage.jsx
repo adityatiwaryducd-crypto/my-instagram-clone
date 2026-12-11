@@ -18,6 +18,7 @@ import {
   Search,
   Send,
   Smile,
+  Trash2,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
@@ -109,11 +110,12 @@ function formatMessageSeenTime(seenAtStr, createdAtStr) {
 
 export default function DirectMessagesPage() {
   const { user, profile } = useAuth();
-  const { appTheme } = useTheme();
+  const { appTheme, appCustomBgUrl } = useTheme();
   const [searchParams] = useSearchParams();
   const bottomRef = useRef(null);
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
+  const chatBgInputRef = useRef(null);
   const chatChannelRef = useRef(null);
   const typingTimeoutRef = useRef(null);
 
@@ -126,6 +128,7 @@ export default function DirectMessagesPage() {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
+  const [uploadingChatBg, setUploadingChatBg] = useState(false);
   const [downloadingMedia, setDownloadingMedia] = useState(false);
   const [, setTimeTick] = useState(0);
 
@@ -139,8 +142,9 @@ export default function DirectMessagesPage() {
   const [editingMessage, setEditingMessage] = useState(null);
   const [reactionPickerMsgId, setReactionPickerMsgId] = useState(null);
   const [playingSharedReel, setPlayingSharedReel] = useState(null);
-  const [fullScreenMedia, setFullScreenMedia] = useState(null); // { url, type }
+  const [fullScreenMedia, setFullScreenMedia] = useState(null);
   const [chatThemeId, setChatThemeId] = useState('default');
+  const [chatCustomBgUrl, setChatCustomBgUrl] = useState('');
   const [chatThemePickerOpen, setChatThemePickerOpen] = useState(false);
 
   useEffect(() => {
@@ -231,16 +235,30 @@ export default function DirectMessagesPage() {
     return () => clearInterval(timer);
   }, [activePartner?.id]);
 
+  // Helper to apply saved theme value (either theme id or 'img:<url>')
+  const applyRawThemeValue = (val) => {
+    if (!val || val === 'default') {
+      setChatThemeId('default');
+      setChatCustomBgUrl('');
+    } else if (val.startsWith('img:')) {
+      setChatThemeId('custom_img');
+      setChatCustomBgUrl(val.slice(4));
+    } else {
+      setChatThemeId(val);
+      setChatCustomBgUrl('');
+    }
+  };
+
   // Load & sync Per-Chat Theme safely
   useEffect(() => {
     if (!user?.id || !activePartner?.id) {
-      setChatThemeId('default');
+      applyRawThemeValue('default');
       return;
     }
 
     const roomId = [user.id, activePartner.id].sort().join('_');
     const localSaved = localStorage.getItem(`ig_chat_theme_${roomId}`);
-    setChatThemeId(localSaved || 'default');
+    applyRawThemeValue(localSaved || 'default');
 
     supabase
       .from('chat_themes')
@@ -249,7 +267,7 @@ export default function DirectMessagesPage() {
       .maybeSingle()
       .then(({ data }) => {
         if (data?.theme_id) {
-          setChatThemeId(data.theme_id);
+          applyRawThemeValue(data.theme_id);
           localStorage.setItem(`ig_chat_theme_${roomId}`, data.theme_id);
         }
       });
@@ -261,7 +279,7 @@ export default function DirectMessagesPage() {
         { event: '*', schema: 'public', table: 'chat_themes' },
         (payload) => {
           if (payload.new?.room_id === roomId && payload.new?.theme_id) {
-            setChatThemeId(payload.new.theme_id);
+            applyRawThemeValue(payload.new.theme_id);
             localStorage.setItem(`ig_chat_theme_${roomId}`, payload.new.theme_id);
           }
         }
@@ -276,7 +294,7 @@ export default function DirectMessagesPage() {
   const handleSelectChatTheme = async (themeId) => {
     if (!user?.id || !activePartner?.id) return;
     const roomId = [user.id, activePartner.id].sort().join('_');
-    setChatThemeId(themeId);
+    applyRawThemeValue(themeId);
     setChatThemePickerOpen(false);
     localStorage.setItem(`ig_chat_theme_${roomId}`, themeId);
 
@@ -286,6 +304,31 @@ export default function DirectMessagesPage() {
     await supabase
       .from('chat_themes')
       .upsert({ room_id: roomId, theme_id: themeId, updated_at: new Date().toISOString() });
+  };
+
+  const handleUploadChatWallpaper = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user?.id || !activePartner?.id) return;
+
+    setUploadingChatBg(true);
+    try {
+      const { publicUrl } = await uploadMediaToBucket('posts', user.id, file);
+      const roomId = [user.id, activePartner.id].sort().join('_');
+      const storedVal = `img:${publicUrl}`;
+      applyRawThemeValue(storedVal);
+      setChatThemePickerOpen(false);
+      localStorage.setItem(`ig_chat_theme_${roomId}`, storedVal);
+      toast.success('Chat wallpaper updated! 🖼️');
+
+      await supabase
+        .from('chat_themes')
+        .upsert({ room_id: roomId, theme_id: storedVal, updated_at: new Date().toISOString() });
+    } catch (err) {
+      toast.error(err.message || 'Could not upload chat wallpaper.');
+    } finally {
+      setUploadingChatBg(false);
+    }
   };
 
   // 1-on-1 Typing Broadcast Channel
@@ -340,7 +383,6 @@ export default function DirectMessagesPage() {
     }
   };
 
-  // Fetch latest 1000 messages in reverse order and reverse locally so newer chats NEVER disappear
   const loadConversation = useCallback(async () => {
     if (!user?.id || !activePartner?.id) return;
     setLoadingMessages(true);
@@ -631,16 +673,45 @@ export default function DirectMessagesPage() {
   const lastMessageInThread = messages[messages.length - 1];
 
   const selectedChatTheme = CHAT_THEMES.find((t) => t.id === chatThemeId) || CHAT_THEMES[0];
-  const hasCustomChatTheme = selectedChatTheme.id !== 'default';
-  const effectiveChatIsDark = hasCustomChatTheme ? selectedChatTheme.isDark : appTheme.isDark;
-  const effectiveChatBg = hasCustomChatTheme ? selectedChatTheme.bgStyle : appTheme.bg;
-  const effectiveMyBubble = hasCustomChatTheme
-    ? selectedChatTheme.bubbleMine
-    : appTheme.bubbleMine;
+  const hasCustomChatTheme = Boolean(chatCustomBgUrl) || selectedChatTheme.id !== 'default';
+  const effectiveChatIsDark = chatCustomBgUrl
+    ? true
+    : hasCustomChatTheme
+    ? selectedChatTheme.isDark
+    : Boolean(appCustomBgUrl) || appTheme.isDark;
+
+  const effectiveChatContainerStyle = chatCustomBgUrl
+    ? {
+        backgroundImage: `linear-gradient(rgba(7, 8, 12, 0.58), rgba(7, 8, 12, 0.68)), url(${chatCustomBgUrl})`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        color: '#f8fafc',
+      }
+    : hasCustomChatTheme
+    ? {
+        background: selectedChatTheme.bgStyle,
+        color: effectiveChatIsDark ? '#f1f5f9' : '#0f172a',
+      }
+    : appCustomBgUrl
+    ? {
+        backgroundImage: `linear-gradient(rgba(7, 8, 12, 0.72), rgba(7, 8, 12, 0.78)), url(${appCustomBgUrl})`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        color: '#f8fafc',
+      }
+    : {
+        background: appTheme.bg,
+        color: effectiveChatIsDark ? '#f1f5f9' : '#0f172a',
+      };
+
+  const effectiveMyBubble =
+    !chatCustomBgUrl && hasCustomChatTheme
+      ? selectedChatTheme.bubbleMine
+      : appTheme.bubbleMine;
 
   return (
     <div
-      style={{ backgroundColor: appTheme.bg }}
+      style={{ backgroundColor: appCustomBgUrl ? 'transparent' : appTheme.bg }}
       className="w-full max-w-4xl mx-auto h-[calc(100dvh-7rem)] md:h-[calc(100dvh-2rem)] md:my-4 border-0 sm:border border-ig-borderLight dark:border-white/15 sm:rounded-3xl overflow-hidden flex shadow-2xl"
     >
       {/* Left Sidebar: Notes + People List */}
@@ -693,7 +764,6 @@ export default function DirectMessagesPage() {
                     activePartner?.id === u.id ? 'bg-neutral-200/60 dark:bg-white/10' : ''
                   }`}
                 >
-                  {/* Clicking Avatar opens Story (if active) OR User's Profile Page directly */}
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className="relative shrink-0"
@@ -710,7 +780,6 @@ export default function DirectMessagesPage() {
                     )}
                   </div>
 
-                  {/* Clicking Name/Row opens 1-on-1 Chat */}
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold truncate">
                       {u.full_name || u.username}
@@ -736,10 +805,7 @@ export default function DirectMessagesPage() {
 
       {/* Right Pane: FULL FIXED SCREEN 1-on-1 Chat */}
       <div
-        style={{
-          background: effectiveChatBg,
-          color: effectiveChatIsDark ? '#f1f5f9' : '#0f172a',
-        }}
+        style={effectiveChatContainerStyle}
         className={`${
           activePartner
             ? 'fixed inset-0 z-40 h-[100dvh] w-full md:static md:z-auto md:h-full md:flex-1 flex flex-col overflow-hidden transition-all duration-300'
@@ -759,7 +825,7 @@ export default function DirectMessagesPage() {
         ) : (
           <>
             {/* Fixed Top Chat Header */}
-            <div className="h-14 px-3.5 border-b border-black/10 dark:border-white/10 backdrop-blur-md bg-black/10 flex items-center gap-3 shrink-0">
+            <div className="h-14 px-3.5 border-b border-black/10 dark:border-white/10 backdrop-blur-md bg-black/20 flex items-center gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setActivePartner(null)}
@@ -768,7 +834,6 @@ export default function DirectMessagesPage() {
                 <ArrowLeft className="w-5 h-5" />
               </button>
 
-              {/* Avatar opens Story (if active) OR Partner's Profile Page */}
               <div className="relative shrink-0">
                 <Avatar
                   src={activePartner.avatar_url}
@@ -808,11 +873,11 @@ export default function DirectMessagesPage() {
               <button
                 type="button"
                 onClick={() => setChatThemePickerOpen(true)}
-                title="Change Chat Theme"
-                className="ig-tap px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 flex items-center gap-1.5 text-xs font-semibold shrink-0"
+                title="Change Chat Theme or Wallpaper"
+                className="ig-tap px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 flex items-center gap-1.5 text-xs font-semibold shrink-0"
               >
                 <Palette className="w-4 h-4 text-pink-400" />
-                <span>{selectedChatTheme.emoji}</span>
+                <span>{chatCustomBgUrl ? '🖼️' : selectedChatTheme.emoji}</span>
               </button>
             </div>
 
@@ -861,7 +926,7 @@ export default function DirectMessagesPage() {
                               ? `Replied to @${m.reply_to_sender}`
                               : 'Replied to you'}
                           </span>
-                          <div className="mt-0.5 px-3.5 py-1.5 rounded-2xl bg-black/20 text-[13px] max-w-[240px] truncate border-l-2 border-ig-blue">
+                          <div className="mt-0.5 px-3.5 py-1.5 rounded-2xl bg-black/25 text-[13px] max-w-[240px] truncate border-l-2 border-ig-blue">
                             {m.reply_to_text}
                           </div>
                         </div>
@@ -876,7 +941,7 @@ export default function DirectMessagesPage() {
                           <span className="text-xs opacity-75 px-1">
                             {isMine ? 'Replied to their note' : 'Replied to your note'}
                           </span>
-                          <div className="px-4 py-2.5 rounded-2xl bg-black/25 border border-white/10 text-sm space-y-1 max-w-[250px]">
+                          <div className="px-4 py-2.5 rounded-2xl bg-black/30 border border-white/10 text-sm space-y-1 max-w-[250px]">
                             {m.note_song_title && (
                               <p className="font-semibold text-ig-blue flex items-center gap-1 truncate">
                                 <Music2 className="w-3.5 h-3.5 shrink-0" />
@@ -925,7 +990,6 @@ export default function DirectMessagesPage() {
                         </button>
                       )}
 
-                      {/* Photo / Video Message — Tap to Open Full Screen + Download */}
                       {hasMedia && (
                         <div className="relative max-w-[245px] rounded-2xl overflow-hidden border border-white/15 bg-black shadow-md group/media">
                           {m.media_type === 'video' ? (
@@ -966,7 +1030,6 @@ export default function DirectMessagesPage() {
                             </button>
                           )}
 
-                          {/* Quick Download icon button on media bubble */}
                           <button
                             type="button"
                             title="Download to phone"
@@ -1001,7 +1064,7 @@ export default function DirectMessagesPage() {
                                 ? 'text-white rounded-br-xs'
                                 : selectedChatTheme.bubbleTheirs
                                 ? 'rounded-bl-xs border border-black/5 dark:border-white/10'
-                                : 'bg-neutral-200/85 dark:bg-[#191c26] border border-white/10 rounded-bl-xs'
+                                : 'bg-neutral-200/85 dark:bg-[#191c26]/90 backdrop-blur-xs border border-white/10 rounded-bl-xs'
                             }`}
                           >
                             <span>{m.content}</span>
@@ -1107,7 +1170,7 @@ export default function DirectMessagesPage() {
                     userId={activePartner.id}
                     size="xs"
                   />
-                  <div className="px-4 py-2.5 rounded-2xl bg-black/20 border border-white/10 text-xs flex items-center gap-1">
+                  <div className="px-4 py-2.5 rounded-2xl bg-black/25 border border-white/10 text-xs flex items-center gap-1">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce" />
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:150ms]" />
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-bounce [animation-delay:300ms]" />
@@ -1119,7 +1182,7 @@ export default function DirectMessagesPage() {
             </div>
 
             {(replyingTo || editingMessage) && (
-              <div className="px-4 py-2 bg-black/25 backdrop-blur-md border-t border-white/10 flex items-center justify-between text-xs shrink-0">
+              <div className="px-4 py-2 bg-black/30 backdrop-blur-md border-t border-white/10 flex items-center justify-between text-xs shrink-0">
                 <div className="min-w-0">
                   <p className="text-[11px] font-semibold text-ig-blue">
                     {editingMessage
@@ -1146,7 +1209,7 @@ export default function DirectMessagesPage() {
             {/* Fixed Bottom Input Bar */}
             <form
               onSubmit={handleSendMessage}
-              className="p-2.5 px-3 border-t border-black/10 dark:border-white/10 backdrop-blur-md bg-black/10 flex items-center gap-2 shrink-0"
+              className="p-2.5 px-3 border-t border-black/10 dark:border-white/10 backdrop-blur-md bg-black/20 flex items-center gap-2 shrink-0"
             >
               <input
                 ref={cameraInputRef}
@@ -1270,7 +1333,7 @@ export default function DirectMessagesPage() {
         </div>
       )}
 
-      {/* Per-Chat Theme Picker Modal (6 Themes) */}
+      {/* Per-Chat Theme + Gallery Wallpaper Picker Modal */}
       {chatThemePickerOpen && activePartner && (
         <div
           onClick={() => setChatThemePickerOpen(false)}
@@ -1282,19 +1345,51 @@ export default function DirectMessagesPage() {
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold flex items-center gap-2">
-                <Palette className="w-5 h-5 text-pink-400" /> Chat Theme
+                <Palette className="w-5 h-5 text-pink-400" /> Chat Theme & Wallpaper
               </h2>
               <button type="button" onClick={() => setChatThemePickerOpen(false)}>
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-ig-mutedDark">
-              Applies only to your chat with @{activePartner.username}.
-            </p>
+
+            {/* Pick Custom Chat Wallpaper from Phone Gallery */}
+            <input
+              ref={chatBgInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleUploadChatWallpaper}
+              className="hidden"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={uploadingChatBg}
+                onClick={() => chatBgInputRef.current?.click()}
+                className="ig-primary-btn flex-1 py-2.5 px-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-2"
+              >
+                {uploadingChatBg ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ImageIcon className="w-4 h-4" />
+                )}
+                <span>Choose Photo from Gallery 🖼️</span>
+              </button>
+
+              {chatCustomBgUrl && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectChatTheme('default')}
+                  title="Remove chat wallpaper"
+                  className="ig-tap p-2.5 rounded-2xl bg-ig-red/15 text-ig-red"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
 
             <div className="grid grid-cols-2 gap-2.5">
               {CHAT_THEMES.map((ct) => {
-                const selected = chatThemeId === ct.id;
+                const selected = !chatCustomBgUrl && chatThemeId === ct.id;
                 const previewBg = ct.bgStyle || appTheme.bg;
                 const previewDark = ct.id === 'default' ? appTheme.isDark : ct.isDark;
                 const previewBubble = ct.bubbleMine || appTheme.bubbleMine;

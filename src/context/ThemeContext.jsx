@@ -61,7 +61,9 @@ const ThemeContext = createContext({
   isDark: true,
   appThemeId: 'obsidian',
   appTheme: APP_THEMES[0],
+  appCustomBgUrl: '',
   setAppThemeId: () => {},
+  setAppCustomBgUrl: () => {},
   toggleTheme: () => {},
 });
 
@@ -73,8 +75,22 @@ export function ThemeProvider({ children }) {
     return legacy === 'light' ? 'daylight' : 'obsidian';
   });
 
+  const [appCustomBgUrl, setAppCustomBgUrlState] = useState(
+    () => localStorage.getItem('ig_app_custom_bg') || ''
+  );
+
   const appTheme = APP_THEMES.find((t) => t.id === appThemeId) || APP_THEMES[0];
-  const isDark = appTheme.isDark;
+  const isDark = appCustomBgUrl ? true : appTheme.isDark;
+
+  const setAppCustomBgUrl = (url) => {
+    const clean = url || '';
+    setAppCustomBgUrlState(clean);
+    if (clean) {
+      localStorage.setItem('ig_app_custom_bg', clean);
+    } else {
+      localStorage.removeItem('ig_app_custom_bg');
+    }
+  };
 
   useEffect(() => {
     const root = document.documentElement;
@@ -89,12 +105,21 @@ export function ThemeProvider({ children }) {
   }, [appTheme, isDark]);
 
   const toggleTheme = () => {
+    setAppCustomBgUrl('');
     setAppThemeId((prev) => (prev === 'daylight' || prev === 'happy' ? 'obsidian' : 'daylight'));
   };
 
   return (
     <ThemeContext.Provider
-      value={{ isDark, appThemeId, appTheme, setAppThemeId, toggleTheme }}
+      value={{
+        isDark,
+        appThemeId,
+        appTheme,
+        appCustomBgUrl,
+        setAppThemeId,
+        setAppCustomBgUrl,
+        toggleTheme,
+      }}
     >
       {children}
     </ThemeContext.Provider>

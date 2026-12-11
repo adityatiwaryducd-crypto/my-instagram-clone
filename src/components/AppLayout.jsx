@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   BellRing,
@@ -7,16 +7,19 @@ import {
   Film,
   Heart,
   Home,
+  Image as ImageIcon,
+  Loader2,
   LogOut,
   MessageCircle,
   Palette,
   PlusSquare,
+  Trash2,
   X,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { APP_THEMES, useTheme } from '../context/ThemeContext';
-import { supabase } from '../lib/supabase';
+import { supabase, uploadMediaToBucket } from '../lib/supabase';
 import Avatar from './Avatar';
 import CreatePostModal from './CreatePostModal';
 
@@ -44,17 +47,19 @@ async function triggerDeviceNotification(title, body, url = '/direct') {
       icon: '/icon-192.png',
     });
   } catch {
-    // Ignore if restricted by OS
+    // Ignore if blocked by OS
   }
 }
 
 export default function AppLayout() {
   const { user, profile, signOut } = useAuth();
-  const { appTheme, appThemeId, setAppThemeId } = useTheme();
+  const { appTheme, appThemeId, setAppThemeId, appCustomBgUrl, setAppCustomBgUrl } = useTheme();
   const location = useLocation();
+  const appBgFileRef = useRef(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [uploadingAppBg, setUploadingAppBg] = useState(false);
   const [latestCreatedPost, setLatestCreatedPost] = useState(null);
   const [hasUnreadNotif, setHasUnreadNotif] = useState(false);
   const [notifPermission, setNotifPermission] = useState(() =>
@@ -89,6 +94,23 @@ export default function AppLayout() {
       );
     } else {
       toast.error('Please allow Notifications from Phone Settings → Apps → Instagram');
+    }
+  };
+
+  const handleUploadAppWallpaper = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !user?.id) return;
+
+    setUploadingAppBg(true);
+    try {
+      const { publicUrl } = await uploadMediaToBucket('posts', user.id, file);
+      setAppCustomBgUrl(publicUrl);
+      toast.success('Custom app wallpaper applied! 🖼️');
+    } catch (err) {
+      toast.error(err.message || 'Could not upload wallpaper.');
+    } finally {
+      setUploadingAppBg(false);
     }
   };
 
@@ -312,14 +334,23 @@ export default function AppLayout() {
   const navLinkClass = ({ isActive }) =>
     `ig-tap flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm transition-all ${
       isActive
-        ? 'font-bold bg-neutral-200/70 dark:bg-white/10 text-black dark:text-white shadow-xs'
-        : 'font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/40 dark:hover:bg-white/5'
+        ? 'font-bold bg-neutral-200/70 dark:bg-white/15 text-black dark:text-white shadow-xs'
+        : 'font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/40 dark:hover:bg-white/10'
     }`;
+
+  const appContainerStyle = appCustomBgUrl
+    ? {
+        backgroundImage: `linear-gradient(rgba(7, 8, 12, 0.72), rgba(7, 8, 12, 0.78)), url(${appCustomBgUrl})`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+        backgroundAttachment: 'fixed',
+      }
+    : { backgroundColor: appTheme.bg };
 
   return (
     <div
-      style={{ backgroundColor: appTheme.bg }}
-      className="min-h-screen w-full max-w-[100vw] overflow-x-hidden text-black dark:text-slate-100 transition-colors duration-300"
+      style={appContainerStyle}
+      className="min-h-screen w-full max-w-[100vw] overflow-x-hidden text-black dark:text-slate-100 transition-all duration-300"
     >
       {/* Desktop Left Sidebar */}
       <aside className="hidden md:flex fixed left-0 top-0 bottom-0 w-64 border-r border-ig-borderLight dark:border-white/10 ig-glass px-4 py-6 flex-col justify-between z-30">
@@ -365,14 +396,20 @@ export default function AppLayout() {
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200/40 dark:hover:bg-white/5"
+              className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm font-medium text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200/40 dark:hover:bg-white/10"
             >
               <PlusSquare className="w-6 h-6 text-ig-blue" />
               <span>Create</span>
             </button>
 
             <NavLink to="/profile" className={navLinkClass}>
-              <Avatar src={profile?.avatar_url} username={profile?.username} size="xs" />
+              <Avatar
+                src={profile?.avatar_url}
+                username={profile?.username}
+                size="xs"
+                disableStoryClick
+                to="/profile"
+              />
               <span>Profile</span>
             </NavLink>
           </nav>
@@ -393,10 +430,10 @@ export default function AppLayout() {
           <button
             type="button"
             onClick={() => setThemeModalOpen(true)}
-            className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm font-medium hover:bg-neutral-200/50 dark:hover:bg-white/5"
+            className="ig-tap w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-2xl text-sm font-medium hover:bg-neutral-200/50 dark:hover:bg-white/10"
           >
             <Palette className="w-5 h-5 text-pink-400" />
-            <span>App Theme ({appTheme.emoji})</span>
+            <span>App Theme ({appCustomBgUrl ? '🖼️' : appTheme.emoji})</span>
           </button>
 
           <button
@@ -432,7 +469,7 @@ export default function AppLayout() {
             type="button"
             onClick={() => setThemeModalOpen(true)}
             aria-label="Choose App Theme"
-            title="Change App Theme"
+            title="Change App Theme or Wallpaper"
             className="ig-tap p-2 rounded-full bg-neutral-200/70 dark:bg-white/10 text-pink-500"
           >
             <Palette className="w-5 h-5" />
@@ -476,7 +513,7 @@ export default function AppLayout() {
           end
           className={({ isActive }) =>
             `ig-tap p-2.5 rounded-2xl ${
-              isActive ? 'bg-neutral-200/70 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+              isActive ? 'bg-neutral-200/70 dark:bg-white/15 text-black dark:text-white' : 'text-neutral-500'
             }`
           }
         >
@@ -487,7 +524,7 @@ export default function AppLayout() {
           to="/explore"
           className={({ isActive }) =>
             `ig-tap p-2.5 rounded-2xl ${
-              isActive ? 'bg-neutral-200/70 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+              isActive ? 'bg-neutral-200/70 dark:bg-white/15 text-black dark:text-white' : 'text-neutral-500'
             }`
           }
         >
@@ -507,7 +544,7 @@ export default function AppLayout() {
           to="/reels"
           className={({ isActive }) =>
             `ig-tap p-2.5 rounded-2xl ${
-              isActive ? 'bg-neutral-200/70 dark:bg-white/12 text-black dark:text-white' : 'text-neutral-500'
+              isActive ? 'bg-neutral-200/70 dark:bg-white/15 text-black dark:text-white' : 'text-neutral-500'
             }`
           }
         >
@@ -522,11 +559,17 @@ export default function AppLayout() {
             }`
           }
         >
-          <Avatar src={profile?.avatar_url} username={profile?.username} size="xs" />
+          <Avatar
+            src={profile?.avatar_url}
+            username={profile?.username}
+            size="xs"
+            disableStoryClick
+            to="/profile"
+          />
         </NavLink>
       </nav>
 
-      {/* Global App Theme Picker Modal (6 Themes) */}
+      {/* Global App Theme + Gallery Wallpaper Picker Modal */}
       {themeModalOpen && (
         <div
           onClick={() => setThemeModalOpen(false)}
@@ -538,24 +581,60 @@ export default function AppLayout() {
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold flex items-center gap-2">
-                <Palette className="w-5 h-5 text-pink-400" /> App Theme
+                <Palette className="w-5 h-5 text-pink-400" /> App Theme & Wallpaper
               </h2>
               <button type="button" onClick={() => setThemeModalOpen(false)}>
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-ig-mutedDark">
-              Choose a theme for your entire app. Chats without a custom chat theme will automatically match this theme.
-            </p>
+
+            {/* Pick Custom Photo from Phone Gallery for Whole App */}
+            <input
+              ref={appBgFileRef}
+              type="file"
+              accept="image/*"
+              onChange={handleUploadAppWallpaper}
+              className="hidden"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={uploadingAppBg}
+                onClick={() => appBgFileRef.current?.click()}
+                className="ig-primary-btn flex-1 py-2.5 px-3 rounded-2xl text-xs font-bold flex items-center justify-center gap-2"
+              >
+                {uploadingAppBg ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ImageIcon className="w-4 h-4" />
+                )}
+                <span>Choose Photo from Gallery 🖼️</span>
+              </button>
+
+              {appCustomBgUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAppCustomBgUrl('');
+                    toast.success('Custom wallpaper removed');
+                  }}
+                  title="Remove custom photo"
+                  className="ig-tap p-2.5 rounded-2xl bg-ig-red/15 text-ig-red"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
 
             <div className="grid grid-cols-2 gap-2.5">
               {APP_THEMES.map((t) => {
-                const selected = appThemeId === t.id;
+                const selected = !appCustomBgUrl && appThemeId === t.id;
                 return (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => {
+                      setAppCustomBgUrl('');
                       setAppThemeId(t.id);
                       toast.success(`App theme: ${t.name} ${t.emoji}`);
                     }}
