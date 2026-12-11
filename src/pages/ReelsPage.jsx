@@ -21,6 +21,7 @@ import CommentsModal from '../components/CommentsModal';
 export default function ReelsPage() {
   const { user, profile } = useAuth();
   const [searchParams] = useSearchParams();
+  const containerRef = useRef(null);
   const audioRef = useRef(null);
   const videoRefs = useRef(new Map());
   const videoElRefs = useRef(new Map());
@@ -70,8 +71,8 @@ export default function ReelsPage() {
       if (targetId && data.some((r) => r.id === targetId)) {
         setActiveReelId(targetId);
         setTimeout(() => {
-          videoRefs.current.get(targetId)?.scrollIntoView({ behavior: 'smooth' });
-        }, 120);
+          videoRefs.current.get(targetId)?.scrollIntoView({ behavior: 'instant' });
+        }, 80);
       } else if (data[0]) {
         setActiveReelId(data[0].id);
       }
@@ -83,7 +84,36 @@ export default function ReelsPage() {
     loadReels();
   }, [loadReels]);
 
-  // Lock song position directly to video.currentTime (repeats cleanly if video > 30s, resets on replay)
+  // Detect strictly which single reel is currently snapped in full view on screen
+  useEffect(() => {
+    const rootEl = containerRef.current;
+    if (!rootEl || reels.length === 0) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.65) {
+            const visibleId = entry.target.getAttribute('data-reel-id');
+            if (visibleId) {
+              setActiveReelId(visibleId);
+            }
+          }
+        }
+      },
+      {
+        root: rootEl,
+        threshold: [0.65, 0.85],
+      }
+    );
+
+    videoRefs.current.forEach((el) => {
+      if (el) observer.observe(el);
+    });
+
+    return () => observer.disconnect();
+  }, [reels]);
+
+  // Lock attached song directly to active video's currentTime
   const syncAudioToVideoTime = useCallback(
     (reel, videoTimeSec = 0) => {
       if (!audioRef.current) audioRef.current = new Audio();
@@ -105,7 +135,6 @@ export default function ReelsPage() {
       const videoStart = Number(reel.video_start) || 0;
       const elapsedVideo = Math.max(0, videoTimeSec - videoStart);
 
-      // Repeat song seamlessly if video is longer than song clip (e.g. 40s video with 30s song)
       const targetAudioTime = clipStart + (elapsedVideo % clipDuration);
 
       audio.muted = muted;
@@ -119,30 +148,51 @@ export default function ReelsPage() {
     [muted]
   );
 
-  // Switch active reel: reset both video & audio to start
+  // Strictly pause & mute EVERY off-screen reel; play ONLY the single active reel on screen
   useEffect(() => {
-    const currentReel = reels.find((r) => r.id === activeReelId);
-    const vidEl = videoElRefs.current.get(activeReelId);
+    videoElRefs.current.forEach((vidEl, id) => {
+      if (!vidEl) return;
+      if (id !== activeReelId) {
+        vidEl.pause();
+        vidEl.muted = true;
+      }
+    });
 
-    if (vidEl && currentReel) {
+    const currentReel = reels.find((r) => r.id === activeReelId);
+    const activeVid = videoElRefs.current.get(activeReelId);
+
+    if (activeVid && currentReel) {
       const startAt = Number(currentReel.video_start) || 0;
-      vidEl.currentTime = startAt;
-      vidEl.play().catch(() => {});
+      const hasSong = Boolean(currentReel.song_url);
+
+      activeVid.muted = hasSong || muted;
+      activeVid.currentTime = startAt;
+      activeVid.play().catch(() => {});
       syncAudioToVideoTime(currentReel, startAt);
-    } else {
-      syncAudioToVideoTime(currentReel, 0);
+    } else if (audioRef.current) {
+      audioRef.current.pause();
     }
 
     return () => {
       if (audioRef.current) audioRef.current.pause();
     };
-  }, [activeReelId, reels, syncAudioToVideoTime]);
+  }, [activeReelId, reels, muted, syncAudioToVideoTime]);
 
+  // Pause everything immediately if user leaves Reels tab/page
   useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.muted = muted;
-    }
-  }, [muted]);
+    return () => {
+      videoElRefs.current.forEach((vidEl) => {
+        if (vidEl) {
+          vidEl.pause();
+          vidEl.muted = true;
+        }
+      });
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current.src = '';
+      }
+    };
+  }, []);
 
   const handleToggleReelLike = async (reelId, currentlyLiked) => {
     if (!user) return;
@@ -242,8 +292,12 @@ export default function ReelsPage() {
   }
 
   return (
-    <div className="w-full max-w-[430px] mx-auto h-[calc(100dvh-7rem)] md:h-[calc(100dvh-2rem)] md:my-4 overflow-y-scroll snap-y snap-mandatory no-scrollbar sm:rounded-3xl bg-black shadow-2xl">
+    <div
+      ref={containerRef}
+      className="w-full max-w-[430px] mx-auto h-[calc(100dvh-7rem)] md:h-[calc(100dvh-2rem)] md:my-4 overflow-y-scroll snap-y snap-mandatory overscroll-y-contain no-scrollbar sm:rounded-3xl bg-black shadow-2xl"
+    >
       {reels.map((reel) => {
+        const isActive = activeReelId === reel.id;
         const isLiked = (reel.reel_likes || []).some((l) => l.user_id === user?.id);
         const likeCount = (reel.reel_likes || []).length;
         const commentCount = reel.reel_comments?.[0]?.count ?? 0;
@@ -253,25 +307,29 @@ export default function ReelsPage() {
         return (
           <div
             key={reel.id}
+            data-reel-id={reel.id}
             ref={(el) => {
               if (el) videoRefs.current.set(reel.id, el);
+              else videoRefs.current.delete(reel.id);
             }}
-            onMouseEnter={() => setActiveReelId(reel.id)}
-            onTouchStart={() => setActiveReelId(reel.id)}
-            className="relative w-full h-full snap-start flex items-center justify-center bg-black"
+            className="relative w-full h-full shrink-0 snap-start snap-always flex items-center justify-center bg-black overflow-hidden"
           >
             <video
               ref={(el) => {
                 if (el) videoElRefs.current.set(reel.id, el);
+                else videoElRefs.current.delete(reel.id);
               }}
               src={reel.video_url}
-              autoPlay
               playsInline
-              muted={hasSong || muted}
+              preload="metadata"
+              muted={!isActive || hasSong || muted}
               onClick={(e) => {
-                setActiveReelId(reel.id);
+                if (!isActive) {
+                  setActiveReelId(reel.id);
+                  return;
+                }
                 if (e.currentTarget.paused) {
-                  e.currentTarget.play();
+                  e.currentTarget.play().catch(() => {});
                   if (hasSong) syncAudioToVideoTime(reel, e.currentTarget.currentTime);
                 } else {
                   e.currentTarget.pause();
@@ -285,6 +343,11 @@ export default function ReelsPage() {
               }}
               onTimeUpdate={(e) => {
                 const vid = e.currentTarget;
+                if (!isActive) {
+                  if (!vid.paused) vid.pause();
+                  return;
+                }
+
                 const end = Number(reel.video_end);
                 const start = Number(reel.video_start) || 0;
 
@@ -292,16 +355,16 @@ export default function ReelsPage() {
                   vid.currentTime = start;
                 }
 
-                if (hasSong && activeReelId === reel.id && !vid.paused) {
+                if (hasSong && !vid.paused) {
                   syncAudioToVideoTime(reel, vid.currentTime);
                 }
               }}
               onEnded={(e) => {
-                // Replay video from start AND restart song from exact 0s offset
+                if (!isActive) return;
                 const start = Number(reel.video_start) || 0;
                 e.currentTarget.currentTime = start;
                 e.currentTarget.play().catch(() => {});
-                if (hasSong && activeReelId === reel.id) {
+                if (hasSong) {
                   syncAudioToVideoTime(reel, start);
                 }
               }}

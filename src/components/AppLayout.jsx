@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   BellRing,
   Check,
@@ -13,6 +13,7 @@ import {
   MessageCircle,
   Palette,
   PlusSquare,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -22,6 +23,35 @@ import { APP_THEMES, useTheme } from '../context/ThemeContext';
 import { supabase, uploadMediaToBucket } from '../lib/supabase';
 import Avatar from './Avatar';
 import CreatePostModal from './CreatePostModal';
+
+// Play a sweet, gentle notification chime using built-in Web Audio API
+function playSweetPopupChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+
+    const notes = [880, 1174.66]; // Soft A5 -> D6 sweet chime
+    notes.forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.09);
+
+      gain.gain.setValueAtTime(0.001, now + i * 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.14, now + i * 0.09 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.09 + 0.35);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.09);
+      osc.stop(now + i * 0.09 + 0.36);
+    });
+  } catch {
+    // Ignore if browser blocks audio before first tap
+  }
+}
 
 async function triggerDeviceNotification(title, body, url = '/direct') {
   if (typeof window === 'undefined' || !('Notification' in window)) return;
@@ -55,18 +85,46 @@ export default function AppLayout() {
   const { user, profile, signOut } = useAuth();
   const { appTheme, appThemeId, setAppThemeId, appCustomBgUrl, setAppCustomBgUrl } = useTheme();
   const location = useLocation();
+  const navigate = useNavigate();
   const appBgFileRef = useRef(null);
+  const popupTimerRef = useRef(null);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [uploadingAppBg, setUploadingAppBg] = useState(false);
   const [latestCreatedPost, setLatestCreatedPost] = useState(null);
   const [hasUnreadNotif, setHasUnreadNotif] = useState(false);
+
+  // Glowing Pink Top In-App Popup State (auto-dismisses after 3 seconds)
+  const [topPopup, setTopPopup] = useState(null); // { id, username, text, avatarUrl, link, badge }
+
   const [notifPermission, setNotifPermission] = useState(() =>
     typeof window !== 'undefined' && 'Notification' in window
       ? Notification.permission
       : 'granted'
   );
+
+  // Show glowing pink popup from top for 3 seconds + play sweet sound
+  const showPinkTopPopup = useCallback(({ username, text, avatarUrl = null, link = '/notifications', badge = '🔔' }) => {
+    playSweetPopupChime();
+    setTopPopup({
+      id: Date.now(),
+      username: username || 'Instagram',
+      text,
+      avatarUrl,
+      link,
+      badge,
+    });
+
+    clearTimeout(popupTimerRef.current);
+    popupTimerRef.current = setTimeout(() => {
+      setTopPopup(null);
+    }, 3000);
+  }, []);
+
+  useEffect(() => {
+    return () => clearTimeout(popupTimerRef.current);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
@@ -87,6 +145,12 @@ export default function AppLayout() {
     setNotifPermission(perm);
     if (perm === 'granted') {
       toast.success('Mobile notifications enabled!');
+      showPinkTopPopup({
+        username: 'Instagram',
+        text: 'Notifications & live alerts are active!',
+        link: '/direct',
+        badge: '🔔',
+      });
       triggerDeviceNotification(
         'Instagram',
         'Notifications are now active on your phone! 🔔',
@@ -244,42 +308,56 @@ export default function AppLayout() {
     checkUnreadNotifications();
   }, [checkUnreadNotifications]);
 
+  // Global Real-time Listener across ALL pages for Glowing Pink Top Popup + Device Alert
   useEffect(() => {
     if (!user?.id) return;
 
-    const fetchSenderUsername = async (senderId) => {
-      if (!senderId) return 'Someone';
+    const fetchSenderProfile = async (senderId) => {
+      if (!senderId) return { username: 'Someone', avatar_url: null };
       const { data } = await supabase
         .from('profiles')
-        .select('username')
+        .select('username, avatar_url')
         .eq('id', senderId)
         .single();
-      return data?.username || 'Someone';
+      return {
+        username: data?.username || 'Someone',
+        avatar_url: data?.avatar_url || null,
+      };
     };
 
     const channel = supabase
       .channel(`global-mobile-alerts-${user.id}`)
+      // 1. Incoming Direct Messages
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'messages' },
         async (payload) => {
           const msg = payload.new;
           if (msg?.receiver_id === user.id && msg?.sender_id !== user.id) {
-            const senderName = await fetchSenderUsername(msg.sender_id);
+            const sender = await fetchSenderProfile(msg.sender_id);
             const previewText = msg.shared_reel_url
-              ? 'Sent you a reel 🎬'
+              ? 'sent you a reel 🎬'
               : msg.media_url
-              ? 'Sent you a photo/video 📷'
-              : msg.content || 'Sent you a message';
+              ? 'sent you a photo/video 📷'
+              : `sent a message: "${msg.content}"`;
+
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: previewText,
+              avatarUrl: sender.avatar_url,
+              link: `/direct?user=${sender.username}`,
+              badge: '💬',
+            });
 
             triggerDeviceNotification(
-              `@${senderName}`,
+              `@${sender.username}`,
               previewText,
-              `/direct?user=${senderName}`
+              `/direct?user=${sender.username}`
             );
           }
         }
       )
+      // 2. Follow Requests
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'follows' },
@@ -288,15 +366,23 @@ export default function AppLayout() {
             if (location.pathname !== '/notifications') {
               setHasUnreadNotif(true);
             }
-            const senderName = await fetchSenderUsername(payload.new.follower_id);
+            const sender = await fetchSenderProfile(payload.new.follower_id);
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: 'requested to follow you',
+              avatarUrl: sender.avatar_url,
+              link: '/notifications',
+              badge: '👤',
+            });
             triggerDeviceNotification(
               'New Follow Request',
-              `@${senderName} requested to follow you.`,
+              `@${sender.username} requested to follow you.`,
               '/notifications'
             );
           }
         }
       )
+      // 3. Note Replies
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'note_replies' },
@@ -305,31 +391,179 @@ export default function AppLayout() {
             if (location.pathname !== '/notifications') {
               setHasUnreadNotif(true);
             }
-            const senderName = await fetchSenderUsername(payload.new.sender_id);
-            triggerDeviceNotification(
-              `@${senderName} replied to your note`,
-              payload.new.content || 'Replied to your note',
-              '/direct'
-            );
+            const sender = await fetchSenderProfile(payload.new.sender_id);
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: `replied to your note: "${payload.new.reply_text || payload.new.content || ''}"`,
+              avatarUrl: sender.avatar_url,
+              link: `/direct?user=${sender.username}`,
+              badge: '🎵',
+            });
           }
         }
       )
+      // 4. Note Likes
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'note_likes' },
+        async (payload) => {
+          const like = payload.new;
+          if (!like || like.user_id === user.id) return;
+          const { data: noteRow } = await supabase
+            .from('notes')
+            .select('user_id')
+            .eq('id', like.note_id)
+            .maybeSingle();
+
+          if (noteRow?.user_id === user.id) {
+            setHasUnreadNotif(true);
+            const sender = await fetchSenderProfile(like.user_id);
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: 'liked your note ❤️',
+              avatarUrl: sender.avatar_url,
+              link: '/notifications',
+              badge: '❤️',
+            });
+          }
+        }
+      )
+      // 5. Post Likes
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'likes' },
-        () => checkUnreadNotifications()
+        async (payload) => {
+          const like = payload.new;
+          if (!like || like.user_id === user.id) return;
+          const { data: postRow } = await supabase
+            .from('posts')
+            .select('user_id')
+            .eq('id', like.post_id)
+            .maybeSingle();
+
+          if (postRow?.user_id === user.id) {
+            setHasUnreadNotif(true);
+            const sender = await fetchSenderProfile(like.user_id);
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: 'liked your post ❤️',
+              avatarUrl: sender.avatar_url,
+              link: '/notifications',
+              badge: '❤️',
+            });
+          }
+        }
       )
+      // 6. Post Comments
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'comments' },
-        () => checkUnreadNotifications()
+        async (payload) => {
+          const comment = payload.new;
+          if (!comment || comment.user_id === user.id) return;
+          const { data: postRow } = await supabase
+            .from('posts')
+            .select('user_id')
+            .eq('id', comment.post_id)
+            .maybeSingle();
+
+          if (postRow?.user_id === user.id) {
+            setHasUnreadNotif(true);
+            const sender = await fetchSenderProfile(comment.user_id);
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: `commented on your post: "${comment.content || ''}"`,
+              avatarUrl: sender.avatar_url,
+              link: '/notifications',
+              badge: '💬',
+            });
+          }
+        }
+      )
+      // 7. Reel Likes
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'reel_likes' },
+        async (payload) => {
+          const like = payload.new;
+          if (!like || like.user_id === user.id) return;
+          const { data: reelRow } = await supabase
+            .from('reels')
+            .select('user_id')
+            .eq('id', like.reel_id)
+            .maybeSingle();
+
+          if (reelRow?.user_id === user.id) {
+            setHasUnreadNotif(true);
+            const sender = await fetchSenderProfile(like.user_id);
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: 'liked your reel ❤️',
+              avatarUrl: sender.avatar_url,
+              link: '/notifications',
+              badge: '🎬',
+            });
+          }
+        }
+      )
+      // 8. Reel Comments
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'reel_comments' },
+        async (payload) => {
+          const comment = payload.new;
+          if (!comment || comment.user_id === user.id) return;
+          const { data: reelRow } = await supabase
+            .from('reels')
+            .select('user_id')
+            .eq('id', comment.reel_id)
+            .maybeSingle();
+
+          if (reelRow?.user_id === user.id) {
+            setHasUnreadNotif(true);
+            const sender = await fetchSenderProfile(comment.user_id);
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: `commented on your reel: "${comment.content || ''}"`,
+              avatarUrl: sender.avatar_url,
+              link: '/notifications',
+              badge: '🎬',
+            });
+          }
+        }
+      )
+      // 9. Story Likes
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'story_likes' },
+        async (payload) => {
+          const like = payload.new;
+          if (!like || like.user_id === user.id) return;
+          const { data: storyRow } = await supabase
+            .from('stories')
+            .select('user_id')
+            .eq('id', like.story_id)
+            .maybeSingle();
+
+          if (storyRow?.user_id === user.id) {
+            setHasUnreadNotif(true);
+            const sender = await fetchSenderProfile(like.user_id);
+            showPinkTopPopup({
+              username: `@${sender.username}`,
+              text: 'liked your story ❤️',
+              avatarUrl: sender.avatar_url,
+              link: '/notifications',
+              badge: '✨',
+            });
+          }
+        }
       )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [user?.id, location.pathname, checkUnreadNotifications]);
+  }, [user?.id, location.pathname, showPinkTopPopup]);
 
   const navLinkClass = ({ isActive }) =>
     `ig-tap flex items-center gap-3.5 px-3.5 py-3 rounded-2xl text-sm transition-all ${
@@ -352,6 +586,61 @@ export default function AppLayout() {
       style={appContainerStyle}
       className="min-h-screen w-full max-w-[100vw] overflow-x-hidden text-black dark:text-slate-100 transition-all duration-300"
     >
+      {/* Glowing Attractive Light-Pink Top Notification Popup (Auto-closes in 3s) */}
+      {topPopup && (
+        <div
+          key={topPopup.id}
+          onClick={() => {
+            const target = topPopup.link || '/notifications';
+            setTopPopup(null);
+            navigate(target);
+          }}
+          style={{
+            background:
+              'linear-gradient(135deg, rgba(255, 228, 240, 0.96), rgba(251, 207, 232, 0.96) 55%, rgba(244, 114, 182, 0.94))',
+            boxShadow:
+              '0 10px 30px -4px rgba(244, 114, 182, 0.65), 0 0 18px rgba(236, 72, 153, 0.5)',
+          }}
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[10000] w-[92%] max-w-sm px-3.5 py-2.5 rounded-2xl border border-pink-300 text-[#3b0722] flex items-center gap-3 cursor-pointer transition-all duration-300 animate-bounce"
+        >
+          <div className="relative shrink-0">
+            {topPopup.avatarUrl ? (
+              <img
+                src={topPopup.avatarUrl}
+                alt=""
+                className="w-10 h-10 rounded-full object-cover ring-2 ring-pink-500"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-pink-500 to-rose-500 text-white font-bold text-sm flex items-center justify-center ring-2 ring-pink-300">
+                {topPopup.badge}
+              </div>
+            )}
+            <span className="absolute -bottom-1 -right-1 text-xs">{topPopup.badge}</span>
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-extrabold text-[#831843] flex items-center gap-1 truncate">
+              <Sparkles className="w-3 h-3 text-pink-600 shrink-0" />
+              <span className="truncate">{topPopup.username}</span>
+            </p>
+            <p className="text-[13px] font-semibold text-[#500724] leading-snug line-clamp-2">
+              {topPopup.text}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setTopPopup(null);
+            }}
+            className="p-1 rounded-full bg-pink-500/15 hover:bg-pink-500/25 text-[#831843] shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Desktop Left Sidebar */}
       <aside className="hidden md:flex fixed left-0 top-0 bottom-0 w-64 border-r border-ig-borderLight dark:border-white/10 ig-glass px-4 py-6 flex-col justify-between z-30">
         <div className="space-y-6">
@@ -588,7 +877,6 @@ export default function AppLayout() {
               </button>
             </div>
 
-            {/* Pick Custom Photo from Phone Gallery for Whole App */}
             <input
               ref={appBgFileRef}
               type="file"
